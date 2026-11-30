@@ -58,7 +58,8 @@ KDE binds Ctrl+Meta+Esc to "Kill Window"; move that shortcut (we use Ctrl+Meta+S
 - **Two servers:** a primary and an optional fallback.
   - A dead server is detected within 3s, and the fallback is then preferred for 60s.
   - If both fail, you get a notification and the audio is saved to `~/.local/share/voxel/failed-*.wav`.
-- **History:** every dictation is logged to `~/.local/share/voxel/history.log`, which keeps the last 5000 lines.
+- **History:** every dictation (text only, no audio) is logged to `~/.local/share/voxel/history.log` and kept for
+  30 days. Menu → *History* opens it, changes how long it's kept (1 day, 7 days, 30 days, forever) or clears it.
 - **Connection:** opened the moment you press the keys, and reused for every phrase of that dictation.
 - **Music:** anything playing (Spotify, browsers, VLC: any MPRIS player) pauses while you dictate and resumes when you
   let go. Taps shorter than 0.35s don't touch it. Menu → *Pause music while dictating* turns it off.
@@ -84,7 +85,7 @@ A small pill on the right edge of the screen, halfway down and standing vertical
 - **Hides** while the active window is full-screen (video, presentations).
 - **Right-click menu:** pause dictation (amber; pausing always ends when voxel restarts), filler words, times,
   pause music, sounds, Enter after pasting (all saved in `~/.config/voxel/settings.json`), paste last dictation,
-  keys, style, size, accent, fade/hide, edit word list, open history, reset position.
+  keys, style, size, accent, fade/hide, edit word list, history (open, keep for, clear), reset position.
 
 States: **idle** a dim lozenge · **recording** your voice as bars/dots plus a small accent dot (pulsing in hands-free) ·
 **transcribing** pulsing dots · **heard nothing** a quick red blip · **paused** amber · **notes** short messages

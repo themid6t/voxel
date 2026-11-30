@@ -2,7 +2,7 @@
 pastes the whole thing (lowercase) when you let go.
 
 Env: VOXEL_PRIMARY, VOXEL_FALLBACK, VOXEL_HOTKEY (default "ctrl+meta"), VOXEL_PAUSE_MS, VOXEL_OVERLAY(_POS)."""
-import os, json, queue, re, selectors, subprocess, sys, threading, time, datetime
+import os, glob, json, queue, re, selectors, subprocess, sys, threading, time, datetime
 import evdev
 import numpy as np
 from evdev import ecodes as e
@@ -59,7 +59,7 @@ primary_down_until = 0.0
 
 
 SETTINGS = os.path.expanduser("~/.config/voxel/settings.json")
-settings = {"fillers": True, "numbers": True, "media": True, "sounds": False, "enter": False}          # persisted; toggled from the pill's right-click menu
+settings = {"fillers": True, "numbers": True, "media": True, "sounds": False, "enter": False, "history_days": 30}          # persisted; toggled from the pill's right-click menu
 try:
     settings.update(json.load(open(SETTINGS)))
 except Exception:
@@ -367,6 +367,7 @@ def paste_worker(jobs, paster, held, state):
             overlay("msg servers unreachable: audio saved")
             notify("Transcription failed on both servers" + ("; partial text pasted" if text else "") + f". Audio saved: {wav}")
         os.makedirs(os.path.dirname(LOG), exist_ok=True)
+        if time.time() - trimmed[0] > 86400: trim_history(); trimmed[0] = time.time()
         with open(LOG, "a") as f:
             f.write(f"{datetime.datetime.now().isoformat(timespec='seconds')}\t{sess.release_at - sess.t0:.1f}s\t"
                     f"{took:.2f}s\t{text}\n")
@@ -437,7 +438,7 @@ def main():
     trim_history(); make_sounds()
 
     def on_menu(cmd):
-        global paused
+        global paused, last_text
         if cmd in ("pause", "resume"):
             paused = cmd == "pause"
             if state["sess"] is None: overlay("paused" if paused else "idle")
@@ -446,6 +447,10 @@ def main():
             settings[k] = v in ("keep", "on"); save_settings()
         elif cmd == "repaste":
             jobs.put("repaste"); return
+        elif cmd.startswith("history ") and cmd.split()[1].isdigit():
+            settings["history_days"] = int(cmd.split()[1]); save_settings(); trim_history()
+        elif cmd == "clear history":
+            clear_history(); last_text = ""; overlay("last "); overlay("msg history cleared")
         elif cmd == "clear hold2":
             settings["keys"]["hold2"] = ""; save_settings(); state["hks"] = make_hotkeys()
         elif cmd.split(" ")[0] == "capture" and cmd.split(" ")[-1] in KEYS and state["sess"] is None:
@@ -532,16 +537,32 @@ def main():
                         jobs.put("repaste")
 
 
-HISTORY_KEEP = 5000     # lines
+trimmed = [time.time()]                                 # last trim (one at startup, then at most daily)
 
 
-def trim_history():
+def trim_history(days=None, now=None):
+    """Drop dictations (and saved failed-*.wav audio) older than `days` (settings "history_days"; 0 = forever)."""
+    days = settings.get("history_days", 30) if days is None else days
+    if not days: return
+    cutoff = (now or datetime.datetime.now()) - datetime.timedelta(days=days)
     try:
         lines = open(LOG).readlines()
-        if len(lines) > HISTORY_KEEP:
-            open(LOG, "w").writelines(lines[-HISTORY_KEEP:])
+        keep = [l for l in lines if not _older(l, cutoff)]
+        if len(keep) < len(lines): open(LOG, "w").writelines(keep)
     except FileNotFoundError:
         pass
+    for f in glob.glob(os.path.join(os.path.dirname(LOG), "failed-*.wav")):
+        if datetime.datetime.fromtimestamp(os.path.getmtime(f)) < cutoff: os.remove(f)
+
+
+def _older(line, cutoff):
+    try: return datetime.datetime.fromisoformat(line[:19]) < cutoff
+    except ValueError: return False                     # not a dated line: keep it
+
+
+def clear_history():
+    open(LOG, "w").close()
+    for f in glob.glob(os.path.join(os.path.dirname(LOG), "failed-*.wav")): os.remove(f)
 
 
 if __name__ == "__main__":

@@ -19,6 +19,7 @@ and reads one command per line from its stdout (menu actions; nothing else is pr
   pause | resume | fillers keep | fillers drop | numbers on | numbers off | media on | media off
   | sounds on | sounds off | enter on | enter off | repaste
   | capture hold | capture hold2 | capture repaste | capture cancel | clear hold2   (voxel then asks for the keys in a msg)
+  | history <days, 0 = forever> | clear history
 Try it alone: uv run overlay.py --demo"""
 import json, math, os, random, shutil, subprocess, sys, threading, time
 os.environ.setdefault("QT_QPA_PLATFORM", "xcb")   # Wayland apps can't place their own windows; XWayland can
@@ -390,7 +391,17 @@ class Pill(QWidget):
             a.toggled.connect(lambda v, key=key: (setattr(self, key, v), self.save()))
         m.addSeparator()
         m.addAction("Edit word list…", self.edit_words)
-        m.addAction("Open history", lambda: self.xdg_open(HISTORY))
+        hm, grp = submenu("History")
+        hm.addAction("Open history", lambda: self.xdg_open(HISTORY))
+        hm.addSection("Keep for")
+        days = s.get("history_days", 30)
+        for label, n in (("1 day", 1), ("7 days", 7), ("30 days", 30), ("Forever", 0)):
+            choice(hm, grp, label, {1: "1 day", 7: "7 days", 30: "30 days", 0: "Forever"}.get(days), lambda _, n=n: out(f"history {n}"))
+        hm.addSeparator()
+        cm = StayMenu("Clear history", hm); hm.addMenu(cm); cm.setStyleSheet(MENU_CSS)
+        cm.setWindowFlags(cm.windowFlags() | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint)
+        cm.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        cm.addAction("Delete all dictations", lambda: out("clear history"))
         m.addAction("Reset position", self.reset)
         m.hovered.connect(lambda _: self.menu_timer.start())          # any interaction restarts the 8 s
         m.aboutToHide.connect(self.menu_timer.stop); m.aboutToHide.connect(self.shield.hide)
@@ -438,7 +449,7 @@ class Pill(QWidget):
             except ValueError: pass
             return
         if cmd == "last":
-            self.last = arg; return
+            self.last = arg.strip(); return
         if cmd == "settings":
             try:
                 v = json.loads(arg)
