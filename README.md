@@ -30,7 +30,11 @@ These were measured with `bench.py` on 126 real dictations. A 53s paragraph took
 - **History:** every dictation is logged to `~/.local/share/dictd/history.log`.
 
 ### Overlay
-A small pill at the bottom centre of the screen. It never takes focus and clicks pass through it.
+A small pill on the right edge of the screen, halfway down and standing vertically. It never takes keyboard focus.
+
+- **Move it:** drag it anywhere. Near the left or right edge it turns vertical and snaps to the edge;
+  elsewhere it is horizontal. The spot is saved in `~/.config/dictd/overlay.json`.
+- **Reset it:** double-click the pill to send it back to the right edge.
 
 - **Idle:** a dim lozenge.
 - **Recording:** a black pill whose white bars follow your voice.
@@ -64,12 +68,13 @@ Settings are environment variables in the service file. Run `systemctl --user re
 | `DICTD_HOTKEY` | `ctrl+meta` | Any of `ctrl`, `meta`, `alt`, `shift` joined by `+` |
 | `DICTD_PAUSE_MS` | `500` | Pause length that cuts a phrase. `700` gives fewer stray full stops but a slower worst case |
 | `DICTD_OVERLAY` | `1` | Set to `0` to hide the pill |
-| `DICTD_OVERLAY_POS` | `bottom` | `bottom` (centre) or `right` (right edge, middle) |
 
 Live log: `journalctl --user -u dictd -f`
 
 ## Known trade-offs
-- **Stray full stops.** The model adds a full stop at some pauses, e.g. "his dog. and two kids". This happens at about half of the cuts.
+- **Stray full stops.** The model adds a full stop at some pauses, e.g. "his dog. and two kids", at about half of the cuts.
+  dictd removes the full stop when the next phrase starts lowercase or with a joining word ("and", "or", "like", ...).
+  On 207 real cuts, this removed 69 of 114 stray full stops and wrongly dropped 13 of 93 real ones.
 - **Small word differences.** About 6% of words differ from transcribing the whole recording at once. They are mostly fillers ("uh", "like"), and the difference goes both ways.
 
 ## Files

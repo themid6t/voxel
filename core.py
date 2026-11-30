@@ -107,11 +107,23 @@ def transcribe(base_url, pcm, model="parakeet", timeout=None, connect_timeout=3)
         c.close()
 
 
+# A phrase cut at a pause often comes back ending in "." even mid-sentence. Drop it when the next phrase
+# starts lowercase or with a joining word. Measured on 207 real cuts: removes 69/114 stray, 13/93 real ones.
+GLUE = {"and", "or", "uh", "um", "like", "to", "in", "from", "of", "with"}
+
+
 def join(texts):
-    return " ".join(t for t in texts if t).strip()
+    out = [t for t in texts if t]
+    for i in range(len(out) - 1):
+        nxt = out[i + 1].split()[0].strip(",.?!").lower()
+        if out[i].endswith(".") and not out[i].endswith("..") and (out[i + 1][0].islower() or nxt in GLUE):
+            out[i] = out[i][:-1]
+    return " ".join(out).strip()
 
 
-if __name__ == "__main__":  # self-check: segmenter cuts only at pauses, never mid-speech
+if __name__ == "__main__":  # self-check: join rules, then segmenter cuts only at pauses, never mid-speech
+    assert join(["his dog.", "And two kids.", "", "So we left."]) == "his dog And two kids. So we left."
+    assert join(["wait...", "and"]) == "wait... and"
     import subprocess, sys
     f = sys.argv[1]
     pcm = np.frombuffer(subprocess.run(["ffmpeg", "-v", "error", "-i", f, "-ac", "1", "-ar", str(SR), "-f", "s16le", "-"],

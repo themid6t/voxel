@@ -1,26 +1,30 @@
-"""dictd overlay: a small floating pill that never takes focus or clicks.
+"""dictd overlay: a small floating pill that never takes keyboard focus.
   idle -> tiny dim lozenge     rec -> black pill, white bars following your voice
   busy -> pulsing dots         msg <text> -> short note, then back to idle
+Default spot: right edge, vertically centred (the pill stands vertical there).
+Drag it anywhere with the mouse; near the left/right edge it turns vertical and snaps to the edge.
+The spot is saved in ~/.config/dictd/overlay.json. Double-click the pill to put it back at the default.
 dictd starts this and writes one command per line to its stdin: idle | rec | lvl <0..1> | busy | msg <text>.
-Try it alone: uv run overlay.py --demo
-Env: DICTD_OVERLAY_POS = bottom (default, bottom-centre above the panel) | right (right edge, middle)."""
-import math, os, random, sys, time
+Try it alone: uv run overlay.py --demo"""
+import json, math, os, random, sys, time
 os.environ.setdefault("QT_QPA_PLATFORM", "xcb")   # Wayland apps can't place their own windows; XWayland can
-from PyQt6.QtCore import Qt, QTimer, QSocketNotifier, QRectF
-from PyQt6.QtGui import QPainter, QColor, QFont, QFontMetrics, QPainterPath
+from PyQt6.QtCore import Qt, QTimer, QSocketNotifier, QRectF, QPoint
+from PyQt6.QtGui import QPainter, QColor, QFont, QFontMetrics, QPainterPath, QRegion
 from PyQt6.QtWidgets import QApplication, QWidget
 
-W, H = 420, 64                     # window size; the pill is drawn inside it
+W, H = 440, 160                    # window size; the pill is drawn inside it, the rest is see- and click-through
 BARS, BAR_W, GAP = 11, 3, 3
-IDLE = dict(w=40, h=8, bg=0.55, edge=0.22)
+IDLE = dict(w=40, h=8, bg=0.55, edge=0.22)          # w = length along the pill, h = thickness
 ACTIVE = dict(w=104, h=32, bg=0.92, edge=0.12)
+EDGE_GAP, SNAP = 6, 90             # px from the screen edge when docked; how close counts as "at the edge"
+CONF = os.path.expanduser("~/.config/dictd/overlay.json")
 
 
 class Pill(QWidget):
     def __init__(self):
         super().__init__(None, Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint
-                         | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.WindowTransparentForInput
-                         | Qt.WindowType.WindowDoesNotAcceptFocus | Qt.WindowType.X11BypassWindowManagerHint)
+                         | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.WindowDoesNotAcceptFocus
+                         | Qt.WindowType.X11BypassWindowManagerHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.resize(W, H)
@@ -30,17 +34,81 @@ class Pill(QWidget):
         self.level = 0.0                               # smoothed mic level
         self.bars = [0.0] * BARS
         self.jitter = [random.uniform(0.55, 1.0) for _ in range(BARS)]
-        self.t = 0.0
+        self.t, self.drag, self.mask_ = 0.0, None, None
+        self.anchor = self.load()                      # global position of the pill's centre
         self.place()
         t = QTimer(self); t.timeout.connect(self.tick); t.start(16)
 
-    def place(self):
-        g = (QApplication.screenAt(self.cursor().pos()) or QApplication.primaryScreen()).availableGeometry()
-        if os.environ.get("DICTD_OVERLAY_POS", "bottom") == "right":
-            self.move(g.right() - W - 4, g.center().y() - H // 2)
-        else:
-            self.move(g.center().x() - W // 2, g.bottom() - H - 6)
+    # ---- position -------------------------------------------------------------------------------------------
+    def screen_geo(self):
+        return (QApplication.screenAt(self.anchor) or QApplication.primaryScreen()).geometry()
 
+    def default(self):
+        g = QApplication.primaryScreen().geometry()
+        return QPoint(g.right() - EDGE_GAP - ACTIVE["h"] // 2, g.center().y())
+
+    def load(self):
+        try:
+            x, y = json.load(open(CONF))["pos"]
+            if QApplication.screenAt(QPoint(x, y)):
+                return QPoint(x, y)
+        except Exception:
+            pass
+        return self.default()
+
+    def save(self):
+        os.makedirs(os.path.dirname(CONF), exist_ok=True)
+        json.dump({"pos": [self.anchor.x(), self.anchor.y()]}, open(CONF, "w"))
+
+    def vertical(self):
+        g = self.screen_geo()
+        return self.anchor.x() - g.left() < SNAP or g.right() - self.anchor.x() < SNAP
+
+    def snap(self):
+        """After a drag: dock to the left/right edge if near it (vertical), else keep fully on screen."""
+        g, x, y = self.screen_geo(), self.anchor.x(), self.anchor.y()
+        if x - g.left() < SNAP or g.right() - x < SNAP:
+            x = g.left() + EDGE_GAP + ACTIVE["h"] // 2 if x - g.left() < SNAP else g.right() - EDGE_GAP - ACTIVE["h"] // 2
+            half = ACTIVE["w"] // 2
+        else:
+            half = ACTIVE["h"] // 2
+            x = min(max(x, g.left() + ACTIVE["w"] // 2 + EDGE_GAP), g.right() - ACTIVE["w"] // 2 - EDGE_GAP)
+        self.anchor = QPoint(x, min(max(y, g.top() + half + EDGE_GAP), g.bottom() - half - EDGE_GAP))
+
+    def place(self):
+        g = self.screen_geo()
+        x = min(max(self.anchor.x() - W // 2, g.left()), g.right() + 1 - W)
+        y = min(max(self.anchor.y() - H // 2, g.top()), g.bottom() + 1 - H)
+        self.move(x, y)
+
+    def pill_rect(self):
+        """Pill rectangle in window coordinates (messages are always horizontal, kept fully on screen)."""
+        c, vert = self.cur, self.vertical() and self.state != "msg"
+        w, h = (c["h"], c["w"]) if vert else (c["w"], c["h"])
+        ax, ay = self.anchor.x() - self.x(), self.anchor.y() - self.y()
+        if self.state == "msg" and self.vertical():    # grow the note inwards from the edge
+            g = self.screen_geo()
+            ax = ax - w / 2 + c["h"] / 2 if self.anchor.x() > g.center().x() else ax + w / 2 - c["h"] / 2
+        x = min(max(ax - w / 2, 2), W - w - 2); y = min(max(ay - h / 2, 2), H - h - 2)
+        return QRectF(x, y, w, h), vert
+
+    # ---- mouse: drag to move, double-click to reset -----------------------------------------------------------
+    def mousePressEvent(self, ev):
+        if ev.button() == Qt.MouseButton.LeftButton:
+            self.drag = ev.globalPosition().toPoint() - self.anchor
+
+    def mouseMoveEvent(self, ev):
+        if self.drag is not None:
+            self.anchor = ev.globalPosition().toPoint() - self.drag; self.place()
+
+    def mouseReleaseEvent(self, ev):
+        if self.drag is not None:
+            self.drag = None; self.snap(); self.place(); self.save()
+
+    def mouseDoubleClickEvent(self, ev):
+        self.anchor = self.default(); self.place(); self.save()
+
+    # ---- state ------------------------------------------------------------------------------------------------
     def command(self, line):
         cmd, _, arg = line.strip().partition(" ")
         if cmd == "lvl":
@@ -50,7 +118,6 @@ class Pill(QWidget):
             except ValueError: pass
             return
         if cmd in ("idle", "rec", "busy"):
-            if cmd == "rec": self.place()                  # follow the screen the mouse is on
             self.state, self.level = cmd, 0.0
         elif cmd == "msg":
             self.state, self.text, self.msg_until = "msg", arg, time.time() + 3.5
@@ -71,37 +138,43 @@ class Pill(QWidget):
             goal = self.level * shape * (0.6 + 0.4 * math.sin(self.t * 9 + i * 1.7) * self.jitter[i]) \
                 if self.state == "rec" else 0.0
             self.bars[i] += (goal - self.bars[i]) * 0.35
+        r = self.pill_rect()[0].adjusted(-6, -6, 6, 6).toAlignedRect()   # only the pill (+grab margin) takes clicks
+        if r != self.mask_:
+            self.mask_ = r; self.setMask(QRegion(r))
         self.update()
 
     def paintEvent(self, _):
         p = QPainter(self); p.setRenderHint(QPainter.RenderHint.Antialiasing)
         c = self.cur
-        r = QRectF((W - c["w"]) / 2, H - c["h"] - 4, c["w"], c["h"])
-        path = QPainterPath(); path.addRoundedRect(r, c["h"] / 2, c["h"] / 2)
+        r, vert = self.pill_rect()
+        rad = min(r.width(), r.height()) / 2
+        path = QPainterPath(); path.addRoundedRect(r, rad, rad)
         p.fillPath(path, QColor(14, 14, 16, int(255 * c["bg"])))
         p.setPen(QColor(255, 255, 255, int(255 * c["edge"]))); p.drawPath(path)
         grown = (c["h"] - IDLE["h"]) / (ACTIVE["h"] - IDLE["h"])  # 0 when idle, 1 when fully open
         if grown < 0.6: return
         a = int(255 * min(1, (grown - 0.6) / 0.4))
-        cx, cy = r.center().x(), r.center().y()
+        p.translate(r.center())
+        if vert: p.rotate(90)                               # draw as if horizontal, turned on its side
         p.setPen(Qt.PenStyle.NoPen)
         if self.state == "rec":
-            x0 = cx - (BARS * BAR_W + (BARS - 1) * GAP) / 2
+            x0 = -(BARS * BAR_W + (BARS - 1) * GAP) / 2
             for i, b in enumerate(self.bars):
                 k = min(1.0, b * 1.5)
                 bw = 2 + min(1.0, k * 4) * (BAR_W - 2)            # silent: tiny 2px dot; speaking: full bar
                 h = bw + k * (c["h"] - 12)
                 p.setBrush(QColor(255, 255, 255, int(a * (0.55 + 0.45 * min(1.0, k * 4)))))
-                p.drawRoundedRect(QRectF(x0 + i * (BAR_W + GAP) + (BAR_W - bw) / 2, cy - h / 2, bw, h), bw / 2, bw / 2)
+                p.drawRoundedRect(QRectF(x0 + i * (BAR_W + GAP) + (BAR_W - bw) / 2, -h / 2, bw, h), bw / 2, bw / 2)
         elif self.state == "busy":                          # wave of dots: transcribing the last phrase
             for i in range(7):
                 s = 0.5 + 0.5 * math.sin(self.t * 8 - i * 0.8)
                 p.setBrush(QColor(255, 255, 255, int(a * (0.3 + 0.7 * s))))
                 d = 3 + 1.5 * s
-                p.drawEllipse(QRectF(cx - 27 + i * 9 - d / 2, cy - d / 2, d, d))
+                p.drawEllipse(QRectF(-27 + i * 9 - d / 2, -d / 2, d, d))
         elif self.state == "msg":
             p.setPen(QColor(255, 255, 255, a)); p.setFont(self.font_)
-            p.drawText(r, Qt.AlignmentFlag.AlignCenter, self.text)
+            p.drawText(QRectF(-r.width() / 2, -r.height() / 2, r.width(), r.height()), Qt.AlignmentFlag.AlignCenter,
+                       self.text)
 
 
 def main():
