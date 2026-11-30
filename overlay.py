@@ -280,8 +280,12 @@ class Pill(QWidget):
         if self.state in ("rec", "lock"):
             # recording: tiny red dot at the start (top when vertical); hands-free: the dot slowly breathes
             glow = 1.0 if self.state == "rec" else 0.45 + 0.55 * (0.5 + 0.5 * math.sin(self.t * 3))
-            p.setBrush(QColor(255, 70, 70, int(a * glow))); p.drawEllipse(QRectF(-c["w"] / 2 + 8, -2.5, 5, 5))
-            x0 = -(BARS * BAR_W + (BARS - 1) * GAP) / 2
+            # dot + gap + bars are centred as one group, so both ends of the pill get the same margin
+            DOT, DOT_GAP = 5, 7
+            bars_w = BARS * BAR_W + (BARS - 1) * GAP
+            start = -(DOT + DOT_GAP + bars_w) / 2
+            p.setBrush(QColor(255, 70, 70, int(a * glow))); p.drawEllipse(QRectF(start, -DOT / 2, DOT, DOT))
+            x0 = start + DOT + DOT_GAP
             for i, b in enumerate(self.bars):
                 k = min(1.0, b * 1.5)
                 bw = 2 + min(1.0, k * 4) * (BAR_W - 2)            # silent: tiny 2px dot; speaking: full bar
