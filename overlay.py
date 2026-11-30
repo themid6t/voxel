@@ -1,4 +1,4 @@
-"""dictd overlay: a small floating pill that never takes keyboard focus.
+"""voxel overlay: a small floating pill that never takes keyboard focus.
   idle -> tiny dim lozenge     rec -> black pill, white bars following your voice
   busy -> pulsing dots         msg <text> -> short note, then back to idle
   rec/lock -> also a tiny red dot (steady; slowly pulsing when hands-free)      paused -> amber lozenge until another state
@@ -8,17 +8,17 @@
 Default spot: right edge, vertically centred (the pill stands vertical there).
 Drag it anywhere: near an edge it docks there (vertical on left/right) and grows out of that edge. Docked, it also
 snaps to the edge's 1/8, 1/4 ... 7/8 points when dropped within 40 px of one (ticks show them while dragging).
-The spot is saved in ~/.config/dictd/overlay.json. Double-click the pill to put it back at the default.
+The spot is saved in ~/.config/voxel/overlay.json. Double-click the pill to put it back at the default.
 Right-click it for a menu; scroll on it to flip through the styles. Idle/paused pill hides while the active
 window is full-screen. Menu "Size", "Accent", "Fade when idle" (to 25% after 4 s) and "Hide when idle" are kept in
 overlay.json too (keys size, accent, fade, hide). A hidden pill comes back while the mouse touches the screen edge
 where it is docked (a 4 px strip); a floating one, while over its spot. Fallback: set "hide": false in overlay.json.
-dictd starts this and writes one command per line to its stdin:
+voxel starts this and writes one command per line to its stdin:
   idle | rec | lock | lvl <0..1> | busy | msg <text> | nope | paused | last <text> | settings <json>
 and reads one command per line from its stdout (menu actions; nothing else is printed there):
   pause | resume | fillers keep | fillers drop | numbers on | numbers off | media on | media off
   | sounds on | sounds off | enter on | enter off | repaste
-  | capture hold | capture hold2 | capture repaste | capture cancel | clear hold2   (dictd then asks for the keys in a msg)
+  | capture hold | capture hold2 | capture repaste | capture cancel | clear hold2   (voxel then asks for the keys in a msg)
 Try it alone: uv run overlay.py --demo"""
 import json, math, os, random, shutil, subprocess, sys, threading, time
 os.environ.setdefault("QT_QPA_PLATFORM", "xcb")   # Wayland apps can't place their own windows; XWayland can
@@ -32,15 +32,15 @@ W, H = 440, 200                    # window size; the pill is drawn inside it, t
 BARS = 11
 MSG_T = 32                         # thickness of the text note (all styles)
 EDGE_GAP, SNAP = 6, 90             # px from the screen edge when docked; how close counts as "at the edge"
-KEYS = dict(hold="ctrl+meta", hold2="", repaste="v", cancel="esc")   # dictd's defaults, until its settings line says otherwise
+KEYS = dict(hold="ctrl+meta", hold2="", repaste="v", cancel="esc")   # voxel's defaults, until its settings line says otherwise
 SIZES = {"Small": 0.75, "Medium": 1.0, "Large": 1.25}
 SNAP_PT = 40                       # docked: snap along the edge to its 1/8 .. 7/8 points when this close
 STRIP = 4                          # hidden pill: px along the docked screen edge that bring it back on hover
 FLAGS = (Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
          | Qt.WindowType.WindowDoesNotAcceptFocus | Qt.WindowType.X11BypassWindowManagerHint)
-CONF = os.path.expanduser("~/.config/dictd/overlay.json")
-WORDS = os.path.expanduser("~/.config/dictd/words.txt")
-HISTORY = os.path.expanduser("~/.local/share/dictd/history.log")
+CONF = os.path.expanduser("~/.config/voxel/overlay.json")
+WORDS = os.path.expanduser("~/.config/voxel/words.txt")
+HISTORY = os.path.expanduser("~/.local/share/voxel/history.log")
 MENU_CSS = """QMenu { background: rgba(14,14,16,240); color: white; border: 1px solid rgba(255,255,255,40);
   border-radius: 10px; padding: 6px; font-size: 12px; }
 QMenu::item { padding: 5px 16px 5px 8px; border-radius: 6px; }
@@ -51,7 +51,7 @@ NOTE_CSS = "QLabel { color: rgba(255,255,255,235); padding: 8px 11px; }"
 
 
 def out(cmd):
-    """Reverse channel to dictd: one command per line on stdout."""
+    """Reverse channel to voxel: one command per line on stdout."""
     print(cmd, flush=True)
 
 
@@ -345,7 +345,7 @@ class Pill(QWidget):
             a = sm.addAction(name); a.setCheckable(True); a.setChecked(name == cur); grp.addAction(a)
             a.triggered.connect(lambda _: fn(name))
         keys = {**KEYS, **(s["keys"] if isinstance(s["keys"], dict) else {})}
-        km, _ = submenu("Keys")                                   # dictd asks for the new keys with a msg
+        km, _ = submenu("Keys")                                   # voxel asks for the new keys with a msg
         for label, which, val in (("Dictate", "hold", keys["hold"]), ("Dictate (2nd)", "hold2", keys["hold2"] or "none"),
                                   ("Paste again", "repaste", f"{keys['hold']}+{keys['repaste']}"),
                                   ("Cancel", "cancel", keys["cancel"])):
@@ -382,7 +382,7 @@ class Pill(QWidget):
         self.xdg_open(WORDS)
 
     @staticmethod
-    def xdg_open(path):    # never inherit our stdout: that is the channel to dictd
+    def xdg_open(path):    # never inherit our stdout: that is the channel to voxel
         subprocess.Popen(["xdg-open", path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True,
                          env={k: v for k, v in os.environ.items() if k != "QT_QPA_PLATFORM"})  # editor: native Wayland
@@ -515,7 +515,7 @@ def main():
         def read():
             nonlocal buf
             data = os.read(0, 4096)
-            if not data: app.quit(); return                  # dictd went away
+            if not data: app.quit(); return                  # voxel went away
             buf += data
             *lines, buf = buf.split(b"\n")
             for l in lines: pill.command(l.decode(errors="replace"))

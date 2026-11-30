@@ -1,10 +1,10 @@
-"""Step 1: replay saved OpenWhispr recordings through the live segmenter and measure what dictd would do.
+"""Step 1: replay saved OpenWhispr recordings through the live segmenter and measure what voxel would do.
 uv run bench.py [pause_ms ...]   -> per pause: release-to-text, cut rate, word diff vs whole-file, stray full stops."""
 import glob, os, re, subprocess, sys, time, json, difflib
 import numpy as np
 from core import SR, Segmenter, transcribe, join
 
-PI = os.environ.get("DICTD_PRIMARY", "http://localhost:8000/v1")
+PI = os.environ.get("VOXEL_PRIMARY", "http://localhost:8000/v1")
 AUDIO = os.path.expanduser("~/.config/open-whispr/audio")
 CACHE = os.path.join(os.path.dirname(__file__), ".bench_cache.json")
 cache = json.load(open(CACHE)) if os.path.exists(CACHE) else {}

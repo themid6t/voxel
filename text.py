@@ -2,7 +2,7 @@
 import os
 import re
 
-WORDS_PATH = os.path.expanduser("~/.config/dictd/words.txt")
+WORDS_PATH = os.path.expanduser("~/.config/voxel/words.txt")
 
 FILLERS = re.compile(r"(?i)(?<![\w-])(?:uhh?|umm?|erm?|ah|hmm|mm)(?![\w-]),?")
 
@@ -20,7 +20,7 @@ def drop_fillers(text: str) -> str:
 
 def template() -> str:
     return """\
-# dictd word list: fixes applied to every transcript. '#' lines and blank lines are ignored.
+# voxel word list: fixes applied to every transcript. '#' lines and blank lines are ignored.
 #
 # 1) wrong phrase => right phrase
 #    case-insensitive whole-word replacement; the right side is pasted exactly as written.

@@ -28,7 +28,7 @@ def settle(state, n=30, voice=0):
     pill.command(state)
     for k in range(n):
         if state in ("rec", "lock"): pill.command(f"lvl {0.5 + 0.45 * abs(math.sin(voice + k / 3)):.2f}")
-        pill.t += 0.016; pill.tick(); pill.repaint()
+        pill.t += 0.016; pill.tick(); pill.grab()                     # grab() paints even offscreen
 
 
 # ---- styles.png ----
@@ -55,7 +55,7 @@ for j, n in enumerate(pick):
         for c in range(count):
             if state == "rec": pill.command(f"lvl {0.45 + 0.5 * abs(math.sin(c / 4) * math.sin(c / 9 + j)):.2f}")
             for _ in range(3): pill.t += 0.016; pill.tick()       # 3 ticks per frame = ~20 fps
-            pill.repaint()
+            pill.grab()
             q = QPainter(frames[k]); q.drawImage(j * cw, 0, shot(cw, ch)); q.end(); k += 1
 with tempfile.TemporaryDirectory() as tmp:
     for k, img in enumerate(frames): img.save(os.path.join(tmp, f"{k:04d}.png"))

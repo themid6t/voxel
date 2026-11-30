@@ -1,7 +1,7 @@
 """Hotkey state machine cases (no devices needed): uv run test_keys.py"""
 from evdev import ecodes as e
-from dictd import Hotkey, HOTKEY, key_codes, key_name
-from dictd import chord as parse_chord
+from voxel import Hotkey, HOTKEY, key_codes, key_name
+from voxel import chord as parse_chord
 
 C, M, V, ESC, LEFT, A = e.KEY_LEFTCTRL, e.KEY_LEFTMETA, e.KEY_V, e.KEY_ESC, e.KEY_LEFT, e.KEY_A
 

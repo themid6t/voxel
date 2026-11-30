@@ -1,7 +1,7 @@
-"""dictd: hold-to-talk dictation. Transcribes each phrase at your pauses while you're still talking,
+"""voxel: hold-to-talk dictation. Transcribes each phrase at your pauses while you're still talking,
 pastes the whole thing (lowercase) when you let go.
 
-Env: DICTD_PRIMARY, DICTD_FALLBACK, DICTD_HOTKEY (default "ctrl+meta"), DICTD_PAUSE_MS, DICTD_OVERLAY(_POS)."""
+Env: VOXEL_PRIMARY, VOXEL_FALLBACK, VOXEL_HOTKEY (default "ctrl+meta"), VOXEL_PAUSE_MS, VOXEL_OVERLAY(_POS)."""
 import os, json, queue, re, selectors, subprocess, sys, threading, time, datetime
 import evdev
 import numpy as np
@@ -9,16 +9,16 @@ from evdev import ecodes as e
 from core import SR, Segmenter, Conn, join, wav_bytes
 import text as textfx
 
-PRIMARY = os.environ.get("DICTD_PRIMARY", "http://localhost:8000/v1")      # OpenAI-compatible STT server
-FALLBACK = os.environ.get("DICTD_FALLBACK", "")                            # optional second server
-PAUSE_MS = int(os.environ.get("DICTD_PAUSE_MS", "500"))   # bench.py: best speed/accuracy balance on real recordings
+PRIMARY = os.environ.get("VOXEL_PRIMARY", "http://localhost:8000/v1")      # OpenAI-compatible STT server
+FALLBACK = os.environ.get("VOXEL_FALLBACK", "")                            # optional second server
+PAUSE_MS = int(os.environ.get("VOXEL_PAUSE_MS", "500"))   # bench.py: best speed/accuracy balance on real recordings
 MIN_HOLD = 0.3                    # shorter presses are accidental taps: ignored
 CANCEL_WINDOW = 1.0               # extra key within this long after start = another shortcut -> cancel; later: ignored
 PRIMARY_RETRY = 60                # after the primary fails, use the fallback first for this many seconds
-LOG = os.path.expanduser("~/.local/share/dictd/history.log")
+LOG = os.path.expanduser("~/.local/share/voxel/history.log")
 GROUPS = {"ctrl": {e.KEY_LEFTCTRL, e.KEY_RIGHTCTRL}, "meta": {e.KEY_LEFTMETA, e.KEY_RIGHTMETA},
           "alt": {e.KEY_LEFTALT, e.KEY_RIGHTALT}, "shift": {e.KEY_LEFTSHIFT, e.KEY_RIGHTSHIFT}}
-KEYS = {"hold": os.environ.get("DICTD_HOTKEY", "ctrl+meta"), "hold2": "", "repaste": "v", "cancel": "esc"}  # hold2: optional
+KEYS = {"hold": os.environ.get("VOXEL_HOTKEY", "ctrl+meta"), "hold2": "", "repaste": "v", "cancel": "esc"}  # hold2: optional
 MOUSE_EXTRA = frozenset({e.BTN_SIDE, e.BTN_EXTRA, e.BTN_FORWARD, e.BTN_BACK, e.BTN_TASK})   # side buttons
 CLICKS = frozenset({e.BTN_LEFT, e.BTN_RIGHT, e.BTN_MIDDLE})        # never hotkeys; ignored so clicking never cancels
 
@@ -48,7 +48,7 @@ HOTKEY = chord(KEYS["hold"])
 TERMINALS = {"kitty", "konsole", "org.kde.konsole", "alacritty", "foot", "footclient", "wezterm",
              "org.wezfurlong.wezterm", "ghostty", "com.mitchellh.ghostty", "xterm", "yakuake",
              "gnome-terminal-server", "org.gnome.terminal", "tilix", "terminator", "warp", "st"}
-VKBD_NAME = "dictd-virtual-keyboard"
+VKBD_NAME = "voxel-virtual-keyboard"
 
 
 def log(*a):
@@ -58,7 +58,7 @@ def log(*a):
 primary_down_until = 0.0
 
 
-SETTINGS = os.path.expanduser("~/.config/dictd/settings.json")
+SETTINGS = os.path.expanduser("~/.config/voxel/settings.json")
 settings = {"fillers": True, "numbers": True, "media": True, "sounds": False, "enter": False}          # persisted; toggled from the pill's right-click menu
 try:
     settings.update(json.load(open(SETTINGS)))
@@ -91,7 +91,7 @@ class Overlay:
         self.p, self.lock, self.next_try, self.on_menu = None, threading.Lock(), 0.0, None
 
     def __call__(self, cmd):
-        if os.environ.get("DICTD_OVERLAY", "1") == "0":
+        if os.environ.get("VOXEL_OVERLAY", "1") == "0":
             return
         with self.lock:
             try:
@@ -123,7 +123,7 @@ overlay = Overlay()
 
 
 def notify(msg):
-    subprocess.Popen(["notify-send", "-a", "dictd", "-i", "audio-input-microphone", "Dictation", msg])
+    subprocess.Popen(["notify-send", "-a", "voxel", "-i", "audio-input-microphone", "Dictation", msg])
 
 
 def _gdbus(*args):
@@ -169,7 +169,7 @@ class Media:
         threading.Thread(target=run, daemon=True).start()
 
 
-SOUNDS = os.path.expanduser("~/.cache/dictd")
+SOUNDS = os.path.expanduser("~/.cache/voxel")
 
 
 def make_sounds():
@@ -462,7 +462,7 @@ def main():
     state["capture"] = None
     state["hks"], state["rescan"], last_scan = make_hotkeys(), True, 0
     overlay("idle")
-    log(f"dictd ready: keys={settings['keys']} pause={PAUSE_MS}ms primary={PRIMARY}")
+    log(f"voxel ready: keys={settings['keys']} pause={PAUSE_MS}ms primary={PRIMARY}")
 
     def capture(code, pressed):
         """Learning a new key: the keys held together, saved when they're all released."""

@@ -3,25 +3,6 @@ revision = 3
 requires-python = ">=3.13"
 
 [[package]]
-name = "dictd"
-version = "0.1.0"
-source = { virtual = "." }
-dependencies = [
-    { name = "evdev" },
-    { name = "numpy" },
-    { name = "onnxruntime" },
-    { name = "pyqt6" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "evdev", specifier = ">=2.0.0" },
-    { name = "numpy", specifier = ">=2.5.5" },
-    { name = "onnxruntime", specifier = ">=1.32.0" },
-    { name = "pyqt6", specifier = ">=6.12.1" },
-]
-
-[[package]]
 name = "evdev"
 version = "2.0.0"
 source = { registry = "https://pypi.org/simple" }
@@ -199,4 +180,23 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/98/a7/017fa22df33f130d9b3c2b407f471a3673a3f567b6708bd2eafc14750af1/pyqt6_sip-13.13.1-cp315-cp315-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:439404e590625a20fc64377ce07d441ae44e40b75e09570f64cc4387e665b50a", size = 328287, upload-time = "2026-11-11T12:33:25.709Z" },
     { url = "https://files.pythonhosted.org/packages/13/3c/bce908f711be068c6cdc4b8b1d500276d2e859e4568f0107a65d14f16e29/pyqt6_sip-13.13.1-cp315-cp315-win_amd64.whl", hash = "sha256:70feff48f32a860ca41303ee9afd0a193ac0a970f5c508e052c91c6de2192583", size = 55571, upload-time = "2026-11-11T12:33:28.176Z" },
     { url = "https://files.pythonhosted.org/packages/8a/5a/2336cb72ad8bd035d22b9697985cd8b21a725b8335b03bc6b2ddb571ae1a/pyqt6_sip-13.13.1-cp315-cp315-win_arm64.whl", hash = "sha256:fa8342720a6239112ca6e57316d5e988d6b6342424fe863b392597d68a3848ef", size = 49967, upload-time = "2026-11-11T12:33:31.492Z" },
+]
+
+[[package]]
+name = "voxel"
+version = "0.1.0"
+source = { virtual = "." }
+dependencies = [
+    { name = "evdev" },
+    { name = "numpy" },
+    { name = "onnxruntime" },
+    { name = "pyqt6" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "evdev", specifier = ">=2.0.0" },
+    { name = "numpy", specifier = ">=2.5.5" },
+    { name = "onnxruntime", specifier = ">=1.32.0" },
+    { name = "pyqt6", specifier = ">=6.12.1" },
 ]

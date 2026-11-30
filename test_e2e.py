@@ -10,23 +10,23 @@ from evdev import ecodes as e
 
 recs = sys.argv[1:]
 # unique file per run: a reused name lets kate offer swap-file recovery / restore old text (made runs flaky)
-out = f"/tmp/claude-1000/dictd-paste/e2e-{os.getpid()}-{int(time.time())}.txt"
+out = f"/tmp/claude-1000/voxel-paste/e2e-{os.getpid()}-{int(time.time())}.txt"
 os.makedirs(os.path.dirname(out), exist_ok=True); open(out, "w").close()
-for pid in subprocess.run(["pgrep", "-f", "kate --new /tmp/claude-1000/dictd-paste/"], capture_output=True, text=True).stdout.split():
+for pid in subprocess.run(["pgrep", "-f", "kate --new /tmp/claude-1000/voxel-paste/"], capture_output=True, text=True).stdout.split():
     os.kill(int(pid), 9)                                      # stray test kate from an earlier run (never the user's)
 LOCK = os.environ.get("E2E_LOCK") == "1"
 sh = lambda *a: subprocess.run(a, capture_output=True, text=True).stdout.strip()
 kd = lambda *a: sh("kdotool", *a)
 wavs = []
 for i, r in enumerate(recs):
-    w = f"/tmp/claude-1000/dictd-paste/in{i}.wav"; subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", r, w]); wavs.append(w)
+    w = f"/tmp/claude-1000/voxel-paste/in{i}.wav"; subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", r, w]); wavs.append(w)
 
 orig_src = sh("pactl", "get-default-source")
-mod = sh("pactl", "load-module", "module-null-sink", "sink_name=dictdtest")
+mod = sh("pactl", "load-module", "module-null-sink", "sink_name=voxeltest")
 kate = None
 try:
-    sh("pactl", "set-default-source", "dictdtest.monitor")
-    ui = evdev.UInput({e.EV_KEY: [e.KEY_LEFTCTRL, e.KEY_LEFTMETA, e.KEY_S, e.KEY_A]}, name="dictd-e2e-test")
+    sh("pactl", "set-default-source", "voxeltest.monitor")
+    ui = evdev.UInput({e.EV_KEY: [e.KEY_LEFTCTRL, e.KEY_LEFTMETA, e.KEY_S, e.KEY_A]}, name="voxel-e2e-test")
     kate = subprocess.Popen(["kate", "--new", out])
     time.sleep(12)                                            # kate up + service rescans keyboards (10s)
     wid = kd("search", "--class", "org.kde.kate").split()[-1]; kd("windowactivate", wid); time.sleep(0.5)
@@ -36,11 +36,11 @@ try:
     for w in wavs:
         if LOCK:                                              # tap, tap -> hands-free; speak; tap -> stop
             press(); time.sleep(0.08); release(); time.sleep(0.15); press(); time.sleep(0.08); release()
-            subprocess.run(["paplay", "--device=dictdtest", w]); time.sleep(0.2)
+            subprocess.run(["paplay", "--device=voxeltest", w]); time.sleep(0.2)
             press(); time.sleep(0.08); release()
         else:
             press()
-            subprocess.run(["paplay", "--device=dictdtest", w])  # no gap: tests first-word clipping
+            subprocess.run(["paplay", "--device=voxeltest", w])  # no gap: tests first-word clipping
             time.sleep(0.2); release()
         time.sleep(0.3)                                       # next hold starts before the first paste lands
     time.sleep(8)
@@ -53,5 +53,5 @@ finally:
         if int(pid) != os.getpid(): os.kill(int(pid), 9)   # kate.kill() alone leaves the window open
 got = open(out).read()
 print("pasted:", repr(got))
-print(sh("tail", f"-{len(recs)}", os.path.expanduser("~/.local/share/dictd/history.log")))
+print(sh("tail", f"-{len(recs)}", os.path.expanduser("~/.local/share/voxel/history.log")))
 assert got.strip(), "nothing pasted"
