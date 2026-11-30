@@ -1,0 +1,20 @@
+# Install: cp dictd.service ~/.config/systemd/user/ && systemctl --user enable --now dictd
+[Unit]
+Description=dictd hold-to-talk dictation (phrases transcribed at pauses, pasted on release)
+After=graphical-session.target pipewire-pulse.service
+PartOf=graphical-session.target
+
+[Service]
+# path to this repo
+WorkingDirectory=%h/dictd
+ExecStart=%h/.local/bin/uv run --frozen python dictd.py
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PYTHONUNBUFFERED=1
+# your speech-to-text server(s), OpenAI-compatible /v1
+Environment=DICTD_PRIMARY=http://localhost:8000/v1
+#Environment=DICTD_FALLBACK=http://other-host:8000/v1
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=graphical-session.target

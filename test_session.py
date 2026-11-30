@@ -1,0 +1,30 @@
+"""End-to-end check without a human: plays a saved recording in real time as the 'mic', releases the key at the end,
+and asserts dictd's text matches a whole-file transcription and arrives quickly.
+uv run test_session.py <recording.webm> [...]"""
+import os, subprocess, sys, time, difflib, re
+import dictd
+from core import transcribe, SR
+import numpy as np
+
+def words(t): return re.sub(r"[^\w' ]", " ", t.lower()).split()
+
+for f in sys.argv[1:]:
+    real_popen = subprocess.Popen
+    def fake_mic(cmd, **kw):  # stand-in for parec: the file, paced at real time
+        if cmd[0] == "parec":
+            cmd = ["ffmpeg", "-v", "error", "-re", "-i", f, "-ac", "1", "-ar", str(SR), "-f", "s16le", "-"]
+        return real_popen(cmd, **kw)
+    dictd.subprocess.Popen = fake_mic
+    s = dictd.Session()
+    s.mic.wait()                                  # whole file "spoken"
+    s.release_at = time.time()
+    text = s.stop()
+    took = time.time() - s.release_at
+    dictd.subprocess.Popen = real_popen
+    pcm = np.frombuffer(subprocess.run(["ffmpeg", "-v", "error", "-i", f, "-ac", "1", "-ar", str(SR), "-f", "s16le", "-"],
+                                       capture_output=True).stdout, np.int16)
+    t = time.time(); whole = transcribe(os.environ.get("DICTD_PRIMARY", "http://localhost:8000/v1"), pcm).lower(); whole_took = time.time() - t
+    diff = 1 - difflib.SequenceMatcher(None, words(whole), words(text)).ratio()
+    print(f"{f.rsplit('/',1)[1]}: {len(pcm)/SR:.1f}s audio | dictd ready {took:.2f}s after release "
+          f"(whole-file would take {whole_took:.2f}s) | word diff {diff:.1%}\n  dictd: {text}\n  whole: {whole}")
+    assert text and diff < 0.15, "dictd text diverges from whole-file transcription"

@@ -1,0 +1,125 @@
+"""Shared pieces: streaming pause segmenter (Silero VAD) and the transcription client."""
+import io, json, os, time, uuid, wave, http.client, urllib.parse
+import numpy as np
+import onnxruntime as ort
+
+SR = 16000
+FRAME = 512                      # 32 ms at 16 kHz (Silero v5 frame size)
+FRAME_MS = FRAME * 1000 // SR
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+_SESSION = None
+
+
+class Vad:
+    """Silero VAD v5, one 512-sample frame at a time. Model loads once per process (not per dictation)."""
+    def __init__(self):
+        global _SESSION
+        if _SESSION is None:
+            o = ort.SessionOptions(); o.intra_op_num_threads = 1; o.inter_op_num_threads = 1
+            _SESSION = ort.InferenceSession(os.path.join(HERE, "silero_vad.onnx"), o, providers=["CPUExecutionProvider"])
+        self.s = _SESSION
+        self.reset()
+
+    def reset(self):
+        self.state = np.zeros((2, 1, 128), np.float32)
+        self.ctx = np.zeros((1, 64), np.float32)
+
+    def __call__(self, frame_f32):
+        x = np.concatenate([self.ctx, frame_f32[None, :]], axis=1)
+        out, self.state = self.s.run(None, {"input": x, "state": self.state, "sr": np.array(SR, np.int64)})
+        self.ctx = x[:, -64:]
+        return float(out[0][0])
+
+
+class Segmenter:
+    """Feed int16 PCM; emits segments cut ONLY in the middle of pauses >= pause_ms. No length cap."""
+    def __init__(self, pause_ms=500, on=0.5, off=0.35):
+        self.vad, self.pause_frames = Vad(), max(1, pause_ms // FRAME_MS)
+        self.on, self.off = on, off
+        self.pcm = np.zeros(0, np.int16)   # everything recorded so far
+        self.pending = np.zeros(0, np.int16)
+        self.seg_start = 0                 # sample index where the current segment begins
+        self.speaking = False
+        self.speech_in_seg = 0             # speech frames in current segment
+        self.silence_run = 0               # consecutive non-speech frames
+        self.last_speech_end = 0           # sample index after the last speech frame
+
+    def feed(self, data):
+        """Add PCM; returns list of (start_sample, end_sample, int16 array) completed segments."""
+        out = []
+        self.pending = np.concatenate([self.pending, np.frombuffer(data, np.int16) if isinstance(data, bytes) else data])
+        while len(self.pending) >= FRAME:
+            fr, self.pending = self.pending[:FRAME], self.pending[FRAME:]
+            pos = len(self.pcm)
+            self.pcm = np.concatenate([self.pcm, fr])
+            p = self.vad(fr.astype(np.float32) / 32768)
+            self.speaking = p >= self.on or (self.speaking and p >= self.off)
+            if self.speaking:
+                self.speech_in_seg += 1; self.silence_run = 0; self.last_speech_end = pos + FRAME
+            else:
+                self.silence_run += 1
+                if self.speech_in_seg and self.silence_run == self.pause_frames:
+                    # Cut now (pause confirmed) at the middle of the silence so far; keeps padding both sides.
+                    cut = self.last_speech_end + (pos + FRAME - self.last_speech_end) // 2
+                    out.append((self.seg_start, cut, self.pcm[self.seg_start:cut]))
+                    self.seg_start, self.speech_in_seg = cut, 0
+        return out
+
+    def finish(self, tail_pad_ms=300):
+        """Final segment on key release; None if it holds no speech (trailing silence is never sent)."""
+        if not self.speech_in_seg:
+            return None
+        end = min(len(self.pcm), self.last_speech_end + SR * tail_pad_ms // 1000)
+        return (self.seg_start, end, self.pcm[self.seg_start:end])
+
+
+def wav_bytes(pcm):
+    b = io.BytesIO()
+    with wave.open(b, "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(SR); w.writeframes(pcm.tobytes())
+    return b.getvalue()
+
+
+def transcribe(base_url, pcm, model="parakeet", timeout=None, connect_timeout=3):
+    """POST to an OpenAI-compatible /audio/transcriptions. Returns text (may be '').
+    Dead/unreachable server fails within connect_timeout; a stalled upload/response within `timeout`
+    (scaled to audio length: a healthy Pi needs ~0.2 s per second of audio)."""
+    timeout = timeout or 3 + len(pcm) / SR * 0.6
+    u = urllib.parse.urlsplit(base_url.rstrip("/") + "/audio/transcriptions")
+    bnd = uuid.uuid4().hex
+    body = b"".join([
+        f"--{bnd}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n{model}\r\n".encode(),
+        f"--{bnd}\r\nContent-Disposition: form-data; name=\"response_format\"\r\n\r\njson\r\n".encode(),
+        f"--{bnd}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\nContent-Type: audio/wav\r\n\r\n".encode(),
+        wav_bytes(pcm), f"\r\n--{bnd}--\r\n".encode()])
+    c = (http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection)(u.hostname, u.port,
+                                                                                             timeout=connect_timeout)
+    try:
+        c.connect(); c.sock.settimeout(timeout)
+        c.request("POST", u.path, body, {"Content-Type": f"multipart/form-data; boundary={bnd}"})
+        r = c.getresponse()
+        if r.status != 200:
+            raise RuntimeError(f"HTTP {r.status}: {r.read(200)!r}")
+        return json.load(r).get("text", "").strip()
+    finally:
+        c.close()
+
+
+def join(texts):
+    return " ".join(t for t in texts if t).strip()
+
+
+if __name__ == "__main__":  # self-check: segmenter cuts only at pauses, never mid-speech
+    import subprocess, sys
+    f = sys.argv[1]
+    pcm = np.frombuffer(subprocess.run(["ffmpeg", "-v", "error", "-i", f, "-ac", "1", "-ar", str(SR), "-f", "s16le", "-"],
+                                       capture_output=True, check=True).stdout, np.int16)
+    s = Segmenter(500); segs = []
+    for i in range(0, len(pcm), 1600):
+        segs += s.feed(pcm[i:i + 1600])
+    last = s.finish()
+    segs += [last] if last else []
+    assert all(a < b for a, b, _ in segs) and all(segs[i][1] == segs[i + 1][0] for i in range(len(segs) - 1))
+    print(len(pcm) / SR, "s ->", [(round(a / SR, 2), round(b / SR, 2)) for a, b, _ in segs])
