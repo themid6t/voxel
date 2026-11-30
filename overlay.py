@@ -10,7 +10,7 @@ Right-click it for a menu. Idle/paused pill hides while the active window is ful
 dictd starts this and writes one command per line to its stdin:
   idle | rec | lock | lvl <0..1> | busy | msg <text> | nope | paused | settings <json>
 and reads one command per line from its stdout (menu actions; nothing else is printed there):
-  pause | resume | fillers keep | fillers drop | numbers on | numbers off | repaste
+  pause | resume | fillers keep | fillers drop | numbers on | numbers off | media on | media off | repaste
 Try it alone: uv run overlay.py --demo"""
 import json, math, os, random, shutil, subprocess, sys, threading, time
 os.environ.setdefault("QT_QPA_PLATFORM", "xcb")   # Wayland apps can't place their own windows; XWayland can
@@ -71,7 +71,7 @@ class Pill(QWidget):
         self.jitter = [random.uniform(0.55, 1.0) for _ in range(BARS)]
         self.t, self.drag, self.mask_ = 0.0, None, None
         self._shown = None
-        self.settings = dict(paused=False, fillers=False, numbers=True, has_last=False)
+        self.settings = dict(paused=False, fillers=False, numbers=True, media=True, has_last=False)
         self.menu, self.fs = None, False               # fs: written by the poll thread, read by tick
         self.menu_timer = QTimer(self, singleShot=True, interval=8000)   # menu may miss outside clicks (XWayland)
         self.menu_timer.timeout.connect(self.close_menu)
@@ -197,6 +197,7 @@ class Pill(QWidget):
         toggle("Pause dictation", "paused", "pause", "resume")
         toggle("Keep filler words (uh, um)", "fillers", "fillers keep", "fillers drop")
         toggle("Format times (4:30)", "numbers", "numbers on", "numbers off")
+        toggle("Pause music while dictating", "media", "media on", "media off")
         m.addAction("Paste last dictation", lambda: out("repaste")).setEnabled(bool(s["has_last"]))
         sm = m.addMenu("Style"); sm.setStyleSheet(MENU_CSS)
         sm.setWindowFlags(sm.windowFlags() | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint)

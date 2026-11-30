@@ -2,7 +2,7 @@
 pastes the whole thing (lowercase) when you let go.
 
 Env: DICTD_PRIMARY, DICTD_FALLBACK, DICTD_HOTKEY (default "ctrl+meta"), DICTD_PAUSE_MS, DICTD_OVERLAY(_POS)."""
-import os, json, queue, selectors, subprocess, sys, threading, time, datetime
+import os, json, queue, re, selectors, subprocess, sys, threading, time, datetime
 import evdev
 import numpy as np
 from evdev import ecodes as e
@@ -34,7 +34,7 @@ primary_down_until = 0.0
 
 
 SETTINGS = os.path.expanduser("~/.config/dictd/settings.json")
-settings = {"fillers": True, "numbers": True}          # persisted; toggled from the pill's right-click menu
+settings = {"fillers": True, "numbers": True, "media": True}          # persisted; toggled from the pill's right-click menu
 try:
     settings.update(json.load(open(SETTINGS)))
 except Exception:
@@ -85,6 +85,52 @@ def notify(msg):
     subprocess.Popen(["notify-send", "-a", "dictd", "-i", "audio-input-microphone", "Dictation", msg])
 
 
+def _gdbus(*args):
+    return subprocess.run(["gdbus", "call", "--session", *args], capture_output=True, text=True, timeout=2).stdout
+
+
+class Media:
+    """Pauses music/videos that are playing (any MPRIS player: Spotify, browsers, VLC...) while you dictate and
+    resumes exactly those afterwards. Waits MEDIA_DELAY first, so a quick tap doesn't make the music stutter."""
+    def __init__(self):
+        self.paused, self.lock, self.released = [], threading.Lock(), False
+        threading.Thread(target=self._pause, daemon=True).start()
+
+    def _pause(self):
+        time.sleep(MEDIA_DELAY)
+        with self.lock:
+            if self.released:
+                return
+            try:
+                names = re.findall(r"'(org\.mpris\.MediaPlayer2\.[^']+)'", _gdbus(
+                    "--dest", "org.freedesktop.DBus", "--object-path", "/org/freedesktop/DBus",
+                    "--method", "org.freedesktop.DBus.ListNames"))
+                for n in names:
+                    st = _gdbus("--dest", n, "--object-path", "/org/mpris/MediaPlayer2", "--method",
+                                "org.freedesktop.DBus.Properties.Get", "org.mpris.MediaPlayer2.Player", "PlaybackStatus")
+                    if "Playing" in st:
+                        _gdbus("--dest", n, "--object-path", "/org/mpris/MediaPlayer2", "--method",
+                               "org.mpris.MediaPlayer2.Player.Pause")
+                        self.paused.append(n)
+                if self.paused: log(f"paused media: {', '.join(n.rsplit('.', 1)[-1] for n in self.paused)}")
+            except Exception as ex:
+                log(f"media pause failed: {ex!r}")
+
+    def resume(self):
+        def run():
+            with self.lock:
+                self.released = True
+                for n in self.paused:
+                    try: _gdbus("--dest", n, "--object-path", "/org/mpris/MediaPlayer2", "--method",
+                                "org.mpris.MediaPlayer2.Player.Play")
+                    except Exception: pass
+                self.paused = []
+        threading.Thread(target=run, daemon=True).start()
+
+
+MEDIA_DELAY = 0.35      # seconds held before music is paused (taps and double-tap starts never touch it)
+
+
 class Session:
     """One hold of the hotkey: mic -> pause segmenter -> ordered transcription queue."""
     def __init__(self):
@@ -96,6 +142,7 @@ class Session:
         self.seg = Segmenter(PAUSE_MS)
         self.texts, self.q = [], queue.Queue()
         self.conns = {}                                       # url -> Conn (kept alive across this dictation's phrases)
+        self.media = Media() if settings.get("media", True) else None
         self.reader = threading.Thread(target=self._read, daemon=True); self.reader.start()
         self.worker = threading.Thread(target=self._work, daemon=True); self.worker.start()
 
@@ -144,7 +191,12 @@ class Session:
         for c in self.conns.values(): c.close()
         return textfx.clean(join(self.texts).lower(), fillers=settings["fillers"], numbers=settings["numbers"])
 
+    def released(self):
+        """Recording is over (paste or cancel): music can play again right away, before transcription ends."""
+        if self.media: self.media.resume(); self.media = None
+
     def cancel(self):
+        self.released()
         self.mic.terminate(); self.q.put(None)
         threading.Thread(target=lambda: (self.worker.join(), [c.close() for c in self.conns.values()]), daemon=True).start()
 
@@ -302,7 +354,7 @@ def main():
         if cmd in ("pause", "resume"):
             paused = cmd == "pause"
             if state["sess"] is None: overlay("paused" if paused else "idle")
-        elif cmd.startswith("fillers ") or cmd.startswith("numbers "):
+        elif cmd.split(" ")[0] in ("fillers", "numbers", "media") and " " in cmd:
             k, v = cmd.split()
             settings[k] = v in ("keep", "on")
             os.makedirs(os.path.dirname(SETTINGS), exist_ok=True); json.dump(settings, open(SETTINGS, "w"))
@@ -327,7 +379,7 @@ def main():
         sess = state["sess"]
         if hk.mode == "locked" and sess and sess.seg.silent_for() > LOCK_SILENCE_STOP:
             log("hands-free: no speech for a minute, stopping"); hk.mode = "idle"
-            sess.release_at = time.time(); state["sess"] = None; jobs.put(sess); overlay("busy")
+            sess.released(); sess.release_at = time.time(); state["sess"] = None; jobs.put(sess); overlay("busy")
         for key, _ in sel.select(timeout=1):
             d = key.fileobj
             try:
@@ -349,7 +401,7 @@ def main():
                     elif act == "cancel" and sess:
                         sess.cancel(); state["sess"] = None; overlay("paused" if paused else "idle")
                     elif act == "stop" and sess:
-                        sess.release_at = time.time(); state["sess"] = None
+                        sess.released(); sess.release_at = time.time(); state["sess"] = None
                         jobs.put(sess); overlay("busy")
                     elif act == "repaste":
                         jobs.put("repaste")

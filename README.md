@@ -62,7 +62,7 @@ A small pill on the right edge of the screen, halfway down and standing vertical
   `uv run overlay.py --demo "Ember Dot"` shows one cycling through every state. They live in `styles.py`.
 - **Right-click menu:**
   - pause dictation (the pill turns amber; pausing always ends when dictd restarts);
-  - filler words on/off and times on/off (saved in `~/.config/dictd/settings.json`);
+  - filler words, times, and pause music while dictating (Spotify, browsers, VLC...; on by default), saved in `~/.config/dictd/settings.json`;
   - paste last dictation, edit the word list, open history, reset position.
 - **Hides while idle** when the active window is full-screen (video, presentations).
 
