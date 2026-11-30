@@ -57,6 +57,9 @@ A small pill on the right edge of the screen, halfway down and standing vertical
   near the top or bottom it docks there horizontally; elsewhere it floats. A docked pill grows out of its edge.
   The spot is saved in `~/.config/dictd/overlay.json`.
 - **Reset it:** double-click the pill (or menu → *Reset position*) to send it back to the right edge.
+- **Styles:** 21 looks, from the full-size pill to tiny ones (Ember Dot, LED Square, a glowing Ember Line on the edge).
+  Right-click → *Style* to switch; it plays a 2-second preview and remembers your choice (`overlay.json`).
+  `uv run overlay.py --demo "Ember Dot"` shows one cycling through every state. They live in `styles.py`.
 - **Right-click menu:**
   - pause dictation (the pill turns amber; pausing always ends when dictd restarts);
   - filler words on/off and times on/off (saved in `~/.config/dictd/settings.json`);
@@ -109,7 +112,7 @@ Live log: `journalctl --user -u dictd -f`
 - `dictd.py`: the service (keys, mic, pause segmentation, transcription queue, paste).
 - `core.py`: Silero VAD pause segmenter and keep-alive HTTP client. `uv run core.py file.wav` runs a self-check.
 - `text.py`: word list, filler words, times. `uv run text.py` runs its self-check.
-- `overlay.py`: the pill (PyQt6, runs as a child process).
+- `overlay.py`: the pill (PyQt6, runs as a child process). `styles.py`: its 21 looks.
 - Tests:
   - `bench.py`: replays recordings to tune `DICTD_PAUSE_MS`.
   - `test_session.py`: plays a file as the mic.

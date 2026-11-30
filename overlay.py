@@ -17,13 +17,12 @@ os.environ.setdefault("QT_QPA_PLATFORM", "xcb")   # Wayland apps can't place the
 from PyQt6.QtCore import Qt, QTimer, QSocketNotifier, QRectF, QPoint
 from PyQt6.QtGui import QPainter, QColor, QFont, QFontMetrics, QPainterPath, QRegion
 from PyQt6.QtWidgets import QApplication, QWidget, QMenu
+from PyQt6.QtGui import QActionGroup
+import styles
 
 W, H = 440, 160                    # window size; the pill is drawn inside it, the rest is see- and click-through
-BARS, BAR_W, GAP = 11, 3, 3
-IDLE = dict(w=40, h=8, bg=0.55, edge=0.22, red=0.0, amb=0.0)    # w = length along the pill, h = thickness
-ACTIVE = dict(w=104, h=32, bg=0.92, edge=0.12, red=0.0, amb=0.0)
-NOPE = dict(w=46, h=11, bg=0.95, edge=0.35, red=1.0, amb=0.0)    # heard nothing: brief red blip, then idle
-PAUSED = dict(w=44, h=10, bg=0.95, edge=0.45, red=0.0, amb=1.0)  # dictation paused: amber, stays until told
+BARS = 11
+MSG_T = 32                         # thickness of the text note (all styles)
 EDGE_GAP, SNAP = 6, 90             # px from the screen edge when docked; how close counts as "at the edge"
 CONF = os.path.expanduser("~/.config/dictd/overlay.json")
 WORDS = os.path.expanduser("~/.config/dictd/words.txt")
@@ -64,7 +63,9 @@ class Pill(QWidget):
         self.resize(W, H)
         self.font_ = QFont(); self.font_.setPixelSize(12)
         self.state, self.text, self.msg_until = "idle", "", 0.0
-        self.cur = dict(IDLE)
+        self.style = self.load_style()
+        self.cur = dict(w=self.size("idle")[0], h=self.size("idle")[1], red=0.0, amb=0.0)   # w: length, h: thickness
+        self.peaks, self.hist, self.st, self.clock, self.preview_until = [0.0] * BARS, [0.0] * 48, {}, 0.0, 0.0
         self.level = 0.0                               # smoothed mic level
         self.bars = [0.0] * BARS
         self.jitter = [random.uniform(0.55, 1.0) for _ in range(BARS)]
@@ -79,13 +80,30 @@ class Pill(QWidget):
         self.place()
         t = QTimer(self); t.timeout.connect(self.tick); t.start(16)
 
+    # ---- style ----------------------------------------------------------------------------------------------
+    def size(self, which):
+        _, idle, active, _ = styles.STYLES[self.style]
+        return idle if which == "idle" else active
+
+    def load_style(self):
+        try:
+            name = json.load(open(CONF)).get("style")
+            if name in styles.STYLES: return name
+        except Exception:
+            pass
+        return styles.DEFAULT
+
+    def set_style(self, name):
+        self.style, self.st = name, {}
+        self.save(); self.preview_until = time.time() + 2.5          # show it off for a moment
+
     # ---- position -------------------------------------------------------------------------------------------
     def screen_geo(self):
         return (QApplication.screenAt(self.anchor) or QApplication.primaryScreen()).geometry()
 
     def default(self):
         g = QApplication.primaryScreen().geometry()
-        return QPoint(g.right() - EDGE_GAP - ACTIVE["h"] // 2, g.center().y())
+        return QPoint(g.right() - EDGE_GAP - 16, g.center().y())
 
     def load(self):
         try:
@@ -98,7 +116,7 @@ class Pill(QWidget):
 
     def save(self):
         os.makedirs(os.path.dirname(CONF), exist_ok=True)
-        json.dump({"pos": [self.anchor.x(), self.anchor.y()]}, open(CONF, "w"))
+        json.dump({"pos": [self.anchor.x(), self.anchor.y()], "style": self.style}, open(CONF, "w"))
 
     def side(self):
         """Screen edge the pill is docked to (left/right/top/bottom), or None when floating."""
@@ -113,7 +131,7 @@ class Pill(QWidget):
     def snap(self):
         """After a drag: dock to the nearest edge if close to it, else just keep it on screen."""
         g, x, y = self.screen_geo(), self.anchor.x(), self.anchor.y()
-        side, t, l = self.side(), ACTIVE["h"] // 2 + EDGE_GAP, ACTIVE["w"] // 2 + EDGE_GAP
+        side, t, l = self.side(), 16 + EDGE_GAP, 66 + EDGE_GAP     # room for the largest style
         clamp = lambda v, lo, hi: min(max(v, lo), hi)
         if side in ("left", "right"):
             x = g.left() + t if side == "left" else g.right() - t
@@ -180,6 +198,17 @@ class Pill(QWidget):
         toggle("Keep filler words (uh, um)", "fillers", "fillers keep", "fillers drop")
         toggle("Format times (4:30)", "numbers", "numbers on", "numbers off")
         m.addAction("Paste last dictation", lambda: out("repaste")).setEnabled(bool(s["has_last"]))
+        sm = m.addMenu("Style"); sm.setStyleSheet(MENU_CSS)
+        sm.setWindowFlags(sm.windowFlags() | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint)
+        sm.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        grp, last_group = QActionGroup(sm), None
+        for name, (group, *_rest) in styles.STYLES.items():
+            if group != last_group:
+                if last_group: sm.addSeparator()
+                sm.addSection(group); last_group = group
+            a = sm.addAction(name); a.setCheckable(True); a.setChecked(name == self.style); grp.addAction(a)
+            a.triggered.connect(lambda _, n=name: self.set_style(n))
+        sm.hovered.connect(lambda _: self.menu_timer.start())
         m.addSeparator()
         m.addAction("Edit word list…", self.edit_words)
         m.addAction("Open history", lambda: self.xdg_open(HISTORY))
@@ -224,26 +253,34 @@ class Pill(QWidget):
             return
         if cmd in ("rec", "lock"): self.close_menu()
         if cmd in ("idle", "rec", "lock", "busy", "paused"):
-            self.state, self.level = cmd, 0.0
+            if cmd in ("rec", "lock") and self.state not in ("rec", "lock"): self.clock = self.t * 1000
+            self.state, self.level, self.preview_until = cmd, 0.0, 0.0
         elif cmd == "nope":
             self.state, self.msg_until = "nope", time.time() + 0.6
         elif cmd == "msg":
             self.state, self.text, self.msg_until = "msg", arg, time.time() + 3.5
 
+    def shown_state(self):
+        """The state being drawn: a style preview plays 'recording' for a moment while idle."""
+        return "rec" if self.state == "idle" and time.time() < self.preview_until else self.state
+
     def target(self):
-        if self.state == "idle": return IDLE
-        if self.state == "paused": return PAUSED
-        if self.state == "nope": return NOPE
-        if self.state == "msg":
-            return dict(ACTIVE, w=QFontMetrics(self.font_).horizontalAdvance(self.text) + 32)
-        return ACTIVE
+        (il, it), (al, at) = self.size("idle"), self.size("active")
+        s = self.shown_state()
+        if s == "idle": return dict(w=il, h=it, red=0.0, amb=0.0)
+        if s == "paused": return dict(w=il * 1.1, h=it * 1.25, red=0.0, amb=1.0)
+        if s == "nope": return dict(w=il * 1.2, h=it * 1.35, red=1.0, amb=0.0)
+        if s == "msg": return dict(w=QFontMetrics(self.font_).horizontalAdvance(self.text) + 32, h=MSG_T, red=0.0, amb=0.0)
+        return dict(w=al, h=at, red=0.0, amb=0.0)
 
     def tick(self):
         self.t += 0.016
         if self.state in ("msg", "nope") and time.time() > self.msg_until: self.state = "idle"
         hide = self.fs and self.state in ("idle", "paused")       # out of the way of full-screen video/games
         if hide == self.isVisible(): self.setVisible(not hide)
-        moving = self.state not in ("idle", "paused") or self.drag is not None
+        moving = self.shown_state() not in ("idle", "paused") or self.drag is not None
+        if self.preview_until and time.time() < self.preview_until:   # fake voice for the style preview
+            self.level = max(self.level, 0.35 + 0.5 * abs(math.sin(self.t * 7) * math.sin(self.t * 2.3)))
         for k, v in self.target().items():
             d = v - self.cur[k]
             if abs(d) > 0.002: moving = True
@@ -252,56 +289,33 @@ class Pill(QWidget):
         for i in range(BARS):                               # centre bars taller, each wobbles a bit
             shape = 1 - abs(i - (BARS - 1) / 2) / BARS
             goal = self.level * shape * (0.6 + 0.4 * math.sin(self.t * 9 + i * 1.7) * self.jitter[i]) \
-                if self.state in ("rec", "lock") else 0.0
+                if self.shown_state() in ("rec", "lock") else 0.0
             self.bars[i] += (goal - self.bars[i]) * 0.35
-        r = self.pill_rect()[0].adjusted(-6, -6, 6, 6).toAlignedRect()   # only the pill (+grab margin) takes clicks
+            self.peaks[i] = max(self.bars[i], self.peaks[i] - 0.012)
+        self.hist = self.hist[1:] + [self.level if self.shown_state() in ("rec", "lock") else 0.0]
+        r = self.pill_rect()[0].adjusted(-16, -16, 16, 16).toAlignedRect()   # pill + glow/grab margin; rest clicks through
         if r != self.mask_:
             self.mask_ = r; self.setMask(QRegion(r)); moving = True
         if moving or self.isVisible() != self._shown:          # settled idle pill: no repaints (saves CPU)
             self._shown = self.isVisible(); self.update()
 
     def paintEvent(self, _):
-        p = QPainter(self); p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        c = self.cur
-        r, vert = self.pill_rect()
-        rad = min(r.width(), r.height()) / 2
-        path = QPainterPath(); path.addRoundedRect(r, rad, rad)
-        red, amb = (max(0.0, min(1.0, c[k])) for k in ("red", "amb"))
-        p.fillPath(path, QColor(int(14 + 210 * red + 216 * amb), int(14 + 34 * red + 130 * amb),
-                                int(16 + 36 * red + 4 * amb), int(255 * c["bg"])))
-        p.setPen(QColor(255, int(255 - 155 * red - 40 * amb), int(255 - 155 * red - 150 * amb), int(255 * c["edge"])))
-        p.drawPath(path)
-        grown = (c["h"] - IDLE["h"]) / (ACTIVE["h"] - IDLE["h"])  # 0 when idle, 1 when fully open
-        if grown < 0.6: return
-        a = int(255 * min(1, (grown - 0.6) / 0.4))
-        p.translate(r.center())
-        if vert: p.rotate(90)                               # draw as if horizontal, turned on its side
-        p.setPen(Qt.PenStyle.NoPen)
-        if self.state in ("rec", "lock"):
-            # recording: tiny red dot at the start (top when vertical); hands-free: the dot slowly breathes
-            glow = 1.0 if self.state == "rec" else 0.45 + 0.55 * (0.5 + 0.5 * math.sin(self.t * 3))
-            # dot + gap + bars are centred as one group, so both ends of the pill get the same margin
-            DOT, DOT_GAP = 5, 7
-            bars_w = BARS * BAR_W + (BARS - 1) * GAP
-            start = -(DOT + DOT_GAP + bars_w) / 2
-            p.setBrush(QColor(255, 70, 70, int(a * glow))); p.drawEllipse(QRectF(start, -DOT / 2, DOT, DOT))
-            x0 = start + DOT + DOT_GAP
-            for i, b in enumerate(self.bars):
-                k = min(1.0, b * 1.5)
-                bw = 2 + min(1.0, k * 4) * (BAR_W - 2)            # silent: tiny 2px dot; speaking: full bar
-                h = bw + k * (c["h"] - 12)
-                p.setBrush(QColor(255, 255, 255, int(a * (0.55 + 0.45 * min(1.0, k * 4)))))
-                p.drawRoundedRect(QRectF(x0 + i * (BAR_W + GAP) + (BAR_W - bw) / 2, -h / 2, bw, h), bw / 2, bw / 2)
-        elif self.state == "busy":                          # wave of dots: transcribing the last phrase
-            for i in range(7):
-                s = 0.5 + 0.5 * math.sin(self.t * 8 - i * 0.8)
-                p.setBrush(QColor(255, 255, 255, int(a * (0.3 + 0.7 * s))))
-                d = 3 + 1.5 * s
-                p.drawEllipse(QRectF(-27 + i * 9 - d / 2, -d / 2, d, d))
-        elif self.state == "msg":
-            p.setPen(QColor(255, 255, 255, a)); p.setFont(self.font_)
-            p.drawText(QRectF(-r.width() / 2, -r.height() / 2, r.width(), r.height()), Qt.AlignmentFlag.AlignCenter,
-                       self.text)
+        p = QPainter(self); p.setRenderHint(QPainter.RenderHint.Antialiasing); p.setPen(Qt.PenStyle.NoPen)
+        c, (r, vert) = self.cur, self.pill_rect()
+        if self.state == "msg":                              # notes look the same in every style
+            rad = min(r.width(), r.height()) / 2; path = QPainterPath(); path.addRoundedRect(r, rad, rad)
+            p.fillPath(path, QColor(14, 14, 16, 235)); p.setPen(QColor(255, 255, 255, 30)); p.drawPath(path)
+            p.setPen(QColor(255, 255, 255, 235)); p.setFont(self.font_); p.drawText(r, Qt.AlignmentFlag.AlignCenter, self.text)
+            return
+        (il, it), (al, at) = self.size("idle"), self.size("active")
+        f = styles.Frame()
+        f.r, f.vert, f.side, f.state, f.t = r, vert, self.side(), self.shown_state(), self.t * 1000
+        f.grown = max(0.0, min(1.0, (c["h"] - it) / ((at - it) or 1)))
+        f.a = max(0.0, min(1.0, (f.grown - 0.6) / 0.4))
+        f.lv, f.L, f.T = min(1.0, self.level), c["w"], c["h"]
+        f.red, f.amb = max(0.0, min(1.0, c["red"])), max(0.0, min(1.0, c["amb"]))
+        f.bars, f.peaks, f.hist, f.st, f.edge_gap, f.clock = self.bars, self.peaks, self.hist, self.st, EDGE_GAP, self.clock
+        styles.STYLES[self.style][3](p, f)
 
 
 def main():
@@ -312,6 +326,7 @@ def main():
             + [(5600, "busy"), (7000, "idle"), (8000, "nope"), (9500, "msg copied to clipboard: press ctrl+v"), (12500, "rec"),
                (13500, "lock")] + [(13600 + i * 100, f"lvl {abs(math.sin(i / 3)):.2f}") for i in range(30)] \
             + [(16800, "idle"), (17500, "paused"), (20000, "idle")]
+        if len(sys.argv) > 2: pill.style = sys.argv[2]                 # uv run overlay.py --demo "Ember Dot"
         for ms, cmd in steps: QTimer.singleShot(ms, lambda c=cmd: pill.command(c))
         QTimer.singleShot(21500, app.quit)
     else:
