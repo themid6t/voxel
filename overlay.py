@@ -55,6 +55,15 @@ def out(cmd):
     print(cmd, flush=True)
 
 
+class StayMenu(QMenu):
+    """Ticking a checkbox or picking a style/size/accent keeps the menu open; plain actions close it as usual."""
+    def mouseReleaseEvent(self, ev):
+        a = self.actionAt(ev.position().toPoint())
+        if a and a.isCheckable() and a.isEnabled() and not a.menu():
+            a.trigger(); self.hovered.emit(a); return
+        super().mouseReleaseEvent(ev)
+
+
 def fullscreen_active():
     """Is the active window full-screen? kdotool finds it, KWin's getWindowInfo says. Any failure = no."""
     kd = shutil.which("kdotool") or os.path.expanduser("~/.local/bin/kdotool")
@@ -324,7 +333,7 @@ class Pill(QWidget):
     # ---- right-click menu ---------------------------------------------------------------------------------------
     def open_menu(self, pos):
         self.close_menu()
-        s, m = self.settings, QMenu()
+        s, m = self.settings, StayMenu()
         m.setWindowFlags(m.windowFlags() | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint)
         m.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground); m.setStyleSheet(MENU_CSS)
         def toggle(label, key, on, off):
@@ -338,7 +347,7 @@ class Pill(QWidget):
         toggle("Press Enter after pasting", "enter", "enter on", "enter off")
         m.addAction("Paste last dictation", lambda: out("repaste")).setEnabled(bool(s["has_last"]))
         def submenu(title):
-            sm = m.addMenu(title); sm.setStyleSheet(MENU_CSS); sm.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+            sm = StayMenu(title, m); m.addMenu(sm); sm.setStyleSheet(MENU_CSS); sm.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
             sm.setWindowFlags(sm.windowFlags() | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint)
             sm.hovered.connect(lambda _: self.menu_timer.start()); return sm, QActionGroup(sm)
         def choice(sm, grp, name, cur, fn):
