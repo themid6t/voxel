@@ -1,7 +1,7 @@
 """dictd overlay: a small floating pill that never takes keyboard focus.
   idle -> tiny dim lozenge     rec -> black pill, white bars following your voice
   busy -> pulsing dots         msg <text> -> short note, then back to idle
-  lock -> like rec, plus a small red dot (hands-free)      paused -> amber lozenge until another state
+  rec/lock -> also a tiny red dot (steady; slowly pulsing when hands-free)      paused -> amber lozenge until another state
   nope -> brief red blip       settings <json> -> {"paused","fillers","numbers","has_last"} for the menu
 Default spot: right edge, vertically centred (the pill stands vertical there).
 Drag it anywhere: near an edge it docks there (vertical on left/right) and grows out of that edge.
@@ -278,8 +278,9 @@ class Pill(QWidget):
         if vert: p.rotate(90)                               # draw as if horizontal, turned on its side
         p.setPen(Qt.PenStyle.NoPen)
         if self.state in ("rec", "lock"):
-            if self.state == "lock":                        # hands-free: red dot at the start (top when vertical)
-                p.setBrush(QColor(255, 70, 70, a)); p.drawEllipse(QRectF(-c["w"] / 2 + 8, -2.5, 5, 5))
+            # recording: tiny red dot at the start (top when vertical); hands-free: the dot slowly breathes
+            glow = 1.0 if self.state == "rec" else 0.45 + 0.55 * (0.5 + 0.5 * math.sin(self.t * 3))
+            p.setBrush(QColor(255, 70, 70, int(a * glow))); p.drawEllipse(QRectF(-c["w"] / 2 + 8, -2.5, 5, 5))
             x0 = -(BARS * BAR_W + (BARS - 1) * GAP) / 2
             for i, b in enumerate(self.bars):
                 k = min(1.0, b * 1.5)

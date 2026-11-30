@@ -63,7 +63,7 @@ A small pill on the right edge of the screen, halfway down and standing vertical
   - paste last dictation, edit the word list, open history, reset position.
 - **Hides while idle** when the active window is full-screen (video, presentations).
 
-- **Idle:** a dim lozenge. **Paused:** amber. **Hands-free:** recording, plus a small red dot.
+- **Idle:** a dim lozenge. **Paused:** amber. **Recording:** a tiny red dot at the top; in hands-free it slowly pulses.
 - **Recording:** a black pill whose white bars follow your voice.
 - **Processing:** pulsing dots.
 - **Heard nothing:** a quick red blip, then back to idle.
