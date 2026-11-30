@@ -2,7 +2,7 @@
   idle -> tiny dim lozenge     rec -> black pill, white bars following your voice
   busy -> pulsing dots         msg <text> -> short note, then back to idle
 Default spot: right edge, vertically centred (the pill stands vertical there).
-Drag it anywhere with the mouse; near the left/right edge it turns vertical and snaps to the edge.
+Drag it anywhere: near an edge it docks there (vertical on left/right) and grows out of that edge.
 The spot is saved in ~/.config/dictd/overlay.json. Double-click the pill to put it back at the default.
 dictd starts this and writes one command per line to its stdin: idle | rec | lvl <0..1> | busy | msg <text>.
 Try it alone: uv run overlay.py --demo"""
@@ -14,8 +14,9 @@ from PyQt6.QtWidgets import QApplication, QWidget
 
 W, H = 440, 160                    # window size; the pill is drawn inside it, the rest is see- and click-through
 BARS, BAR_W, GAP = 11, 3, 3
-IDLE = dict(w=40, h=8, bg=0.55, edge=0.22)          # w = length along the pill, h = thickness
-ACTIVE = dict(w=104, h=32, bg=0.92, edge=0.12)
+IDLE = dict(w=40, h=8, bg=0.55, edge=0.22, red=0.0)          # w = length along the pill, h = thickness
+ACTIVE = dict(w=104, h=32, bg=0.92, edge=0.12, red=0.0)
+NOPE = dict(w=46, h=11, bg=0.95, edge=0.35, red=1.0)   # heard nothing: brief red blip, then idle
 EDGE_GAP, SNAP = 6, 90             # px from the screen edge when docked; how close counts as "at the edge"
 CONF = os.path.expanduser("~/.config/dictd/overlay.json")
 
@@ -60,20 +61,30 @@ class Pill(QWidget):
         os.makedirs(os.path.dirname(CONF), exist_ok=True)
         json.dump({"pos": [self.anchor.x(), self.anchor.y()]}, open(CONF, "w"))
 
+    def side(self):
+        """Screen edge the pill is docked to (left/right/top/bottom), or None when floating."""
+        g, a = self.screen_geo(), self.anchor
+        d = {"left": a.x() - g.left(), "right": g.right() - a.x(), "top": a.y() - g.top(), "bottom": g.bottom() - a.y()}
+        k = min(d, key=d.get)
+        return k if d[k] < SNAP else None
+
     def vertical(self):
-        g = self.screen_geo()
-        return self.anchor.x() - g.left() < SNAP or g.right() - self.anchor.x() < SNAP
+        return self.side() in ("left", "right")
 
     def snap(self):
-        """After a drag: dock to the left/right edge if near it (vertical), else keep fully on screen."""
+        """After a drag: dock to the nearest edge if close to it, else just keep it on screen."""
         g, x, y = self.screen_geo(), self.anchor.x(), self.anchor.y()
-        if x - g.left() < SNAP or g.right() - x < SNAP:
-            x = g.left() + EDGE_GAP + ACTIVE["h"] // 2 if x - g.left() < SNAP else g.right() - EDGE_GAP - ACTIVE["h"] // 2
-            half = ACTIVE["w"] // 2
+        side, t, l = self.side(), ACTIVE["h"] // 2 + EDGE_GAP, ACTIVE["w"] // 2 + EDGE_GAP
+        clamp = lambda v, lo, hi: min(max(v, lo), hi)
+        if side in ("left", "right"):
+            x = g.left() + t if side == "left" else g.right() - t
+            y = clamp(y, g.top() + l, g.bottom() - l)
+        elif side in ("top", "bottom"):
+            y = g.top() + t if side == "top" else g.bottom() - t
+            x = clamp(x, g.left() + l, g.right() - l)
         else:
-            half = ACTIVE["h"] // 2
-            x = min(max(x, g.left() + ACTIVE["w"] // 2 + EDGE_GAP), g.right() - ACTIVE["w"] // 2 - EDGE_GAP)
-        self.anchor = QPoint(x, min(max(y, g.top() + half + EDGE_GAP), g.bottom() - half - EDGE_GAP))
+            x, y = clamp(x, g.left() + l, g.right() - l), clamp(y, g.top() + t, g.bottom() - t)
+        self.anchor = QPoint(x, y)
 
     def place(self):
         g = self.screen_geo()
@@ -82,14 +93,18 @@ class Pill(QWidget):
         self.move(x, y)
 
     def pill_rect(self):
-        """Pill rectangle in window coordinates (messages are always horizontal, kept fully on screen)."""
-        c, vert = self.cur, self.vertical() and self.state != "msg"
+        """Pill rectangle in window coordinates. Docked: its outer side stays on the screen edge and it grows
+        inwards (pops out of the edge). Messages are always horizontal."""
+        c, side = self.cur, self.side()
+        vert = side in ("left", "right") and self.state != "msg"
         w, h = (c["h"], c["w"]) if vert else (c["w"], c["h"])
-        ax, ay = self.anchor.x() - self.x(), self.anchor.y() - self.y()
-        if self.state == "msg" and self.vertical():    # grow the note inwards from the edge
-            g = self.screen_geo()
-            ax = ax - w / 2 + c["h"] / 2 if self.anchor.x() > g.center().x() else ax + w / 2 - c["h"] / 2
-        x = min(max(ax - w / 2, 2), W - w - 2); y = min(max(ay - h / 2, 2), H - h - 2)
+        g, ox, oy = self.screen_geo(), self.x(), self.y()
+        x, y = self.anchor.x() - ox - w / 2, self.anchor.y() - oy - h / 2
+        if side == "right": x = g.right() + 1 - EDGE_GAP - ox - w
+        elif side == "left": x = g.left() + EDGE_GAP - ox
+        elif side == "bottom": y = g.bottom() + 1 - EDGE_GAP - oy - h
+        elif side == "top": y = g.top() + EDGE_GAP - oy
+        x = min(max(x, 2), W - w - 2); y = min(max(y, 2), H - h - 2)
         return QRectF(x, y, w, h), vert
 
     # ---- mouse: drag to move, double-click to reset -----------------------------------------------------------
@@ -119,18 +134,21 @@ class Pill(QWidget):
             return
         if cmd in ("idle", "rec", "busy"):
             self.state, self.level = cmd, 0.0
+        elif cmd == "nope":
+            self.state, self.msg_until = "nope", time.time() + 0.6
         elif cmd == "msg":
             self.state, self.text, self.msg_until = "msg", arg, time.time() + 3.5
 
     def target(self):
         if self.state == "idle": return IDLE
+        if self.state == "nope": return NOPE
         if self.state == "msg":
             return dict(ACTIVE, w=QFontMetrics(self.font_).horizontalAdvance(self.text) + 32)
         return ACTIVE
 
     def tick(self):
         self.t += 0.016
-        if self.state == "msg" and time.time() > self.msg_until: self.state = "idle"
+        if self.state in ("msg", "nope") and time.time() > self.msg_until: self.state = "idle"
         for k, v in self.target().items(): self.cur[k] += (v - self.cur[k]) * 0.22
         self.level *= 0.975                                 # decays between level updates (~10 per second)
         for i in range(BARS):                               # centre bars taller, each wobbles a bit
@@ -149,8 +167,9 @@ class Pill(QWidget):
         r, vert = self.pill_rect()
         rad = min(r.width(), r.height()) / 2
         path = QPainterPath(); path.addRoundedRect(r, rad, rad)
-        p.fillPath(path, QColor(14, 14, 16, int(255 * c["bg"])))
-        p.setPen(QColor(255, 255, 255, int(255 * c["edge"]))); p.drawPath(path)
+        red = max(0.0, min(1.0, c["red"]))
+        p.fillPath(path, QColor(int(14 + 210 * red), int(14 + 34 * red), int(16 + 36 * red), int(255 * c["bg"])))
+        p.setPen(QColor(255, int(255 - 155 * red), int(255 - 155 * red), int(255 * c["edge"]))); p.drawPath(path)
         grown = (c["h"] - IDLE["h"]) / (ACTIVE["h"] - IDLE["h"])  # 0 when idle, 1 when fully open
         if grown < 0.6: return
         a = int(255 * min(1, (grown - 0.6) / 0.4))
@@ -182,7 +201,7 @@ def main():
     pill = Pill(); pill.show()
     if "--demo" in sys.argv:                                 # cycle through every state
         steps = [(0, "idle"), (1500, "rec")] + [(1500 + i * 100, f"lvl {abs(math.sin(i / 3)):.2f}") for i in range(40)] \
-            + [(5600, "busy"), (7000, "idle"), (8500, "msg copied to clipboard: press ctrl+v"), (12500, "rec"),
+            + [(5600, "busy"), (7000, "idle"), (8000, "nope"), (9500, "msg copied to clipboard: press ctrl+v"), (12500, "rec"),
                (13500, "idle")]
         for ms, cmd in steps: QTimer.singleShot(ms, lambda c=cmd: pill.command(c))
         QTimer.singleShot(15000, app.quit)

@@ -33,13 +33,15 @@ These were measured with `bench.py` on 126 real dictations. A 53s paragraph took
 A small pill on the right edge of the screen, halfway down and standing vertically. It never takes keyboard focus.
 
 - **Move it:** drag it anywhere. Near the left or right edge it turns vertical and snaps to the edge;
-  elsewhere it is horizontal. The spot is saved in `~/.config/dictd/overlay.json`.
+  near the top or bottom it docks there horizontally; elsewhere it floats. A docked pill grows out of its edge.
+  The spot is saved in `~/.config/dictd/overlay.json`.
 - **Reset it:** double-click the pill to send it back to the right edge.
 
 - **Idle:** a dim lozenge.
 - **Recording:** a black pill whose white bars follow your voice.
 - **Processing:** pulsing dots.
-- **Notes:** short messages such as "didn't catch that" or "copied to clipboard".
+- **Heard nothing:** a quick red blip, then back to idle.
+- **Notes:** short messages such as "copied to clipboard" or "servers unreachable".
 
 Preview every state with `uv run overlay.py --demo`.
 

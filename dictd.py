@@ -170,7 +170,7 @@ def paste_worker(jobs, paster, held, state):
                 cls = paster.paste(text + " ")                     # trailing space: next dictation follows on
             log(f"{len(text)} chars, {sess.release_at - sess.t0:.1f}s audio, ready {took:.2f}s after release -> {cls or '?'}")
         if state["sess"] is None and not sess.failed:          # a new recording owns the pill otherwise
-            overlay("idle" if text else "msg didn't catch that")
+            overlay("idle" if text else "nope")       # heard nothing: red blip
         if sess.failed:   # keep the audio so nothing said is lost
             wav = os.path.join(os.path.dirname(LOG), f"failed-{datetime.datetime.now():%Y%m%d-%H%M%S}.wav")
             os.makedirs(os.path.dirname(wav), exist_ok=True)
