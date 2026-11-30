@@ -23,7 +23,8 @@ for f in sys.argv[1:]:
     dictd.subprocess.Popen = real_popen
     pcm = np.frombuffer(subprocess.run(["ffmpeg", "-v", "error", "-i", f, "-ac", "1", "-ar", str(SR), "-f", "s16le", "-"],
                                        capture_output=True).stdout, np.int16)
-    t = time.time(); whole = transcribe(os.environ.get("DICTD_PRIMARY", "http://localhost:8000/v1"), pcm).lower(); whole_took = time.time() - t
+    ref = os.environ.get("DICTD_REFERENCE") or dictd.PRIMARY      # set when testing failover with a dead primary
+    t = time.time(); whole = transcribe(ref, pcm).lower(); whole_took = time.time() - t
     diff = 1 - difflib.SequenceMatcher(None, words(whole), words(text)).ratio()
     print(f"{f.rsplit('/',1)[1]}: {len(pcm)/SR:.1f}s audio | dictd ready {took:.2f}s after release "
           f"(whole-file would take {whole_took:.2f}s) | word diff {diff:.1%}\n  dictd: {text}\n  whole: {whole}")

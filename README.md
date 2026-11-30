@@ -21,7 +21,7 @@ These were measured with `bench.py` on 126 real dictations. A 53s paragraph took
 |---|---|
 | Hold **Ctrl+Meta**, talk, let go | Dictate; the text is pasted when you let go |
 | Tap Ctrl+Meta twice quickly | Hands-free: keeps recording with no keys held. Tap once more to stop and paste |
-| **Esc** while hands-free | Cancel; nothing is pasted |
+| **Esc** while hands-free | Cancel; nothing is pasted. Hands-free also stops by itself (and pastes) after 60s without speech |
 | **Ctrl+Meta+V** | Paste the last dictation again (e.g. it landed in the wrong window) |
 | Right-click the pill | Menu with the options below |
 

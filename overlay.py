@@ -200,7 +200,8 @@ class Pill(QWidget):
     @staticmethod
     def xdg_open(path):    # never inherit our stdout: that is the channel to dictd
         subprocess.Popen(["xdg-open", path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, start_new_session=True)
+                         stderr=subprocess.DEVNULL, start_new_session=True,
+                         env={k: v for k, v in os.environ.items() if k != "QT_QPA_PLATFORM"})  # editor: native Wayland
 
     def poll_fullscreen(self):
         while True:

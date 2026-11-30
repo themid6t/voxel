@@ -108,7 +108,11 @@ class Session:
                 self.q.put(s)
 
     def _work(self):
-        self._conn(self.backend).warm()                         # TCP connect now, while you start talking
+        global primary_down_until
+        if not self._conn(self.backend).warm() and self.backend == PRIMARY and FALLBACK:   # connect while you talk
+            log(f"primary unreachable ({PRIMARY}), using fallback")
+            primary_down_until = time.time() + PRIMARY_RETRY
+            self.backend = FALLBACK; self._conn(FALLBACK).warm()
         while (s := self.q.get()) is not None:
             self.texts.append(self._tx(s[2]))
 
@@ -230,6 +234,7 @@ def paste_worker(jobs, paster, held, state):
                     f"{took:.2f}s\t{text}\n")
 
 
+LOCK_SILENCE_STOP = 60  # hands-free stops by itself (and pastes) after this many seconds without speech
 DOUBLE_TAP = 0.4        # a tap, then the hotkey pressed again within this long = hands-free (locked) recording
 
 
@@ -319,6 +324,10 @@ def main():
                 else:
                     d.close()
             last_scan = time.time()
+        sess = state["sess"]
+        if hk.mode == "locked" and sess and sess.seg.silent_for() > LOCK_SILENCE_STOP:
+            log("hands-free: no speech for a minute, stopping"); hk.mode = "idle"
+            sess.release_at = time.time(); state["sess"] = None; jobs.put(sess); overlay("busy")
         for key, _ in sel.select(timeout=1):
             d = key.fileobj
             try:

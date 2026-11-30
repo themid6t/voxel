@@ -12,8 +12,8 @@ recs = sys.argv[1:]
 # unique file per run: a reused name lets kate offer swap-file recovery / restore old text (made runs flaky)
 out = f"/tmp/claude-1000/dictd-paste/e2e-{os.getpid()}-{int(time.time())}.txt"
 os.makedirs(os.path.dirname(out), exist_ok=True); open(out, "w").close()
-for pid in subprocess.run(["pgrep", "-x", "kate"], capture_output=True, text=True).stdout.split():
-    os.kill(int(pid), 9)                                      # stray kate from an earlier run
+for pid in subprocess.run(["pgrep", "-f", "kate --new /tmp/claude-1000/dictd-paste/"], capture_output=True, text=True).stdout.split():
+    os.kill(int(pid), 9)                                      # stray test kate from an earlier run (never the user's)
 LOCK = os.environ.get("E2E_LOCK") == "1"
 sh = lambda *a: subprocess.run(a, capture_output=True, text=True).stdout.strip()
 kd = lambda *a: sh("kdotool", *a)

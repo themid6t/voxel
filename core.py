@@ -38,7 +38,7 @@ class Segmenter:
     def __init__(self, pause_ms=500, on=0.5, off=0.35):
         self.vad, self.pause_frames = Vad(), max(1, pause_ms // FRAME_MS)
         self.on, self.off = on, off
-        self.pcm = np.zeros(0, np.int16)   # everything recorded so far
+        self.buf, self.n = np.zeros(SR * 30, np.int16), 0   # everything recorded so far (grows by doubling)
         self.pending = np.zeros(0, np.int16)
         self.seg_start = 0                 # sample index where the current segment begins
         self.speaking = False
@@ -52,8 +52,10 @@ class Segmenter:
         self.pending = np.concatenate([self.pending, np.frombuffer(data, np.int16) if isinstance(data, bytes) else data])
         while len(self.pending) >= FRAME:
             fr, self.pending = self.pending[:FRAME], self.pending[FRAME:]
-            pos = len(self.pcm)
-            self.pcm = np.concatenate([self.pcm, fr])
+            pos = self.n
+            if self.n + FRAME > len(self.buf):
+                self.buf = np.concatenate([self.buf, np.zeros(len(self.buf), np.int16)])
+            self.buf[pos:pos + FRAME] = fr; self.n += FRAME
             p = self.vad(fr.astype(np.float32) / 32768)
             self.speaking = p >= self.on or (self.speaking and p >= self.off)
             if self.speaking:
@@ -63,7 +65,7 @@ class Segmenter:
                 if self.speech_in_seg and self.silence_run == self.pause_frames:
                     # Cut now (pause confirmed) at the middle of the silence so far; keeps padding both sides.
                     cut = self.last_speech_end + (pos + FRAME - self.last_speech_end) // 2
-                    out.append((self.seg_start, cut, self.pcm[self.seg_start:cut]))
+                    out.append((self.seg_start, cut, self.buf[self.seg_start:cut].copy()))
                     self.seg_start, self.speech_in_seg = cut, 0
         return out
 
@@ -71,8 +73,16 @@ class Segmenter:
         """Final segment on key release; None if it holds no speech (trailing silence is never sent)."""
         if not self.speech_in_seg:
             return None
-        end = min(len(self.pcm), self.last_speech_end + SR * tail_pad_ms // 1000)
-        return (self.seg_start, end, self.pcm[self.seg_start:end])
+        end = min(self.n, self.last_speech_end + SR * tail_pad_ms // 1000)
+        return (self.seg_start, end, self.buf[self.seg_start:end].copy())
+
+    @property
+    def pcm(self):
+        return self.buf[:self.n]
+
+    def silent_for(self):
+        """Seconds since the last speech (or since the start, if none yet)."""
+        return (self.n - self.last_speech_end) / SR
 
 
 def wav_bytes(pcm):
@@ -98,10 +108,12 @@ class Conn:
         return c
 
     def warm(self):
+        """Connect now. Returns False if the server can't be reached."""
         with self.lock:
             if self.c is None:
                 try: self.c = self._open()
-                except OSError: pass                            # the real request will report it properly
+                except OSError: return False
+            return True
 
     def close(self):
         with self.lock:
