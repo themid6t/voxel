@@ -22,7 +22,7 @@ and reads one command per line from its stdout (menu actions; nothing else is pr
 Try it alone: uv run overlay.py --demo"""
 import json, math, os, random, shutil, subprocess, sys, threading, time
 os.environ.setdefault("QT_QPA_PLATFORM", "xcb")   # Wayland apps can't place their own windows; XWayland can
-from PyQt6.QtCore import Qt, QTimer, QSocketNotifier, QRectF, QPoint, QRect
+from PyQt6.QtCore import Qt, QTimer, QSocketNotifier, QRectF, QPointF, QPoint, QRect
 from PyQt6.QtGui import QPainter, QColor, QFont, QFontMetrics, QPainterPath, QRegion, QTextLayout, QTextOption
 from PyQt6.QtWidgets import QApplication, QWidget, QMenu, QLabel
 from PyQt6.QtGui import QActionGroup
@@ -62,6 +62,20 @@ class StayMenu(QMenu):
         if a and a.isCheckable() and a.isEnabled() and not a.menu():
             a.trigger(); self.hovered.emit(a); return
         super().mouseReleaseEvent(ev)
+
+
+class Shield(QWidget):
+    """Invisible full-screen layer under the open menu: a click anywhere else closes the menu. (On Wayland an X11
+    popup never hears clicks that land on other apps' windows, so without this the menu would stay up.)"""
+    def __init__(self, on_click):
+        super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
+                         | Qt.WindowType.X11BypassWindowManagerHint | Qt.WindowType.WindowDoesNotAcceptFocus)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground); self.on_click = on_click
+
+    def paintEvent(self, _):
+        QPainter(self).fillRect(self.rect(), QColor(0, 0, 0, 1))       # alpha 1: invisible, but still takes clicks
+
+    def mousePressEvent(self, _): self.on_click()
 
 
 def fullscreen_active():
@@ -173,6 +187,7 @@ class Pill(QWidget):
         self.settings = dict(paused=False, fillers=False, numbers=True, media=True, sounds=False, enter=False,
                              has_last=False, keys=KEYS)
         self.menu, self.fs = None, False               # fs: written by the poll thread, read by tick
+        self.shield = Shield(lambda: self.close_menu())
         self.menu_timer = QTimer(self, singleShot=True, interval=8000)   # menu may miss outside clicks (XWayland)
         self.menu_timer.timeout.connect(self.close_menu)
         threading.Thread(target=self.poll_fullscreen, daemon=True).start()
@@ -378,10 +393,23 @@ class Pill(QWidget):
         m.addAction("Open history", lambda: self.xdg_open(HISTORY))
         m.addAction("Reset position", self.reset)
         m.hovered.connect(lambda _: self.menu_timer.start())          # any interaction restarts the 8 s
-        m.aboutToHide.connect(self.menu_timer.stop)
-        self.menu = m; m.popup(pos); self.menu_timer.start()
+        m.aboutToHide.connect(self.menu_timer.stop); m.aboutToHide.connect(self.shield.hide)
+        self.shield.setGeometry(self.screen_geo()); self.shield.show()
+        self.menu = m; m.popup(self.menu_pos(m, pos)); self.menu_timer.start()
+
+    def menu_pos(self, m, cursor):
+        """Next to the pill, on the side facing into the screen; at the cursor when the pill floats."""
+        sz, g, side = m.sizeHint(), self.screen_geo(), self.side()
+        r = self.pill_rect()[0].translated(QPointF(self.mapToGlobal(QPoint(0, 0)))).toAlignedRect()
+        x, y = {"right": (r.left() - 10 - sz.width(), r.center().y() - sz.height() // 2),
+                "left": (r.right() + 10, r.center().y() - sz.height() // 2),
+                "bottom": (r.center().x() - sz.width() // 2, r.top() - 10 - sz.height()),
+                "top": (r.center().x() - sz.width() // 2, r.bottom() + 10)}.get(side, (cursor.x(), cursor.y()))
+        return QPoint(max(g.left() + 4, min(x, g.right() - sz.width() - 4)),
+                      max(g.top() + 4, min(y, g.bottom() - sz.height() - 4)))
 
     def close_menu(self):
+        self.shield.hide()
         if self.menu: self.menu.close(); self.menu.deleteLater(); self.menu = None
 
     def edit_words(self):
