@@ -44,7 +44,9 @@ class Pill(QWidget):
     def command(self, line):
         cmd, _, arg = line.strip().partition(" ")
         if cmd == "lvl":
-            try: self.level = max(self.level * 0.5, min(1.0, float(arg)))
+            try:
+                v = float(arg)
+                self.level = max(self.level * 0.5, 0.0 if v < 0.12 else min(1.0, v))   # room noise -> flat
             except ValueError: pass
             return
         if cmd in ("idle", "rec", "busy"):
@@ -86,9 +88,11 @@ class Pill(QWidget):
         if self.state == "rec":
             x0 = cx - (BARS * BAR_W + (BARS - 1) * GAP) / 2
             for i, b in enumerate(self.bars):
-                h = 3 + min(1.0, b * 1.5) * (c["h"] - 12)
-                p.setBrush(QColor(255, 255, 255, a))
-                p.drawRoundedRect(QRectF(x0 + i * (BAR_W + GAP), cy - h / 2, BAR_W, h), 1.5, 1.5)
+                k = min(1.0, b * 1.5)
+                bw = 2 + min(1.0, k * 4) * (BAR_W - 2)            # silent: tiny 2px dot; speaking: full bar
+                h = bw + k * (c["h"] - 12)
+                p.setBrush(QColor(255, 255, 255, int(a * (0.55 + 0.45 * min(1.0, k * 4)))))
+                p.drawRoundedRect(QRectF(x0 + i * (BAR_W + GAP) + (BAR_W - bw) / 2, cy - h / 2, bw, h), bw / 2, bw / 2)
         elif self.state == "busy":                          # wave of dots: transcribing the last phrase
             for i in range(7):
                 s = 0.5 + 0.5 * math.sin(self.t * 8 - i * 0.8)
