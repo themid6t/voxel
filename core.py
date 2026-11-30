@@ -1,5 +1,5 @@
 """Shared pieces: streaming pause segmenter (Silero VAD) and the transcription client."""
-import io, json, os, time, uuid, wave, http.client, urllib.parse
+import io, json, os, threading, time, uuid, wave, http.client, urllib.parse
 import numpy as np
 import onnxruntime as ort
 
@@ -82,29 +82,67 @@ def wav_bytes(pcm):
     return b.getvalue()
 
 
+class Conn:
+    """Keep-alive HTTP connection to one OpenAI-compatible server, reused for every phrase of a dictation.
+    warm() connects ahead of the first phrase. A reused socket the server already closed (uvicorn drops idle
+    keep-alives after ~5 s) is retried once on a fresh connection, so it never counts as the server failing.
+    Dead/unreachable server: fails within connect_timeout. Stalled upload/response: within a timeout scaled to
+    the audio length (a healthy Pi needs ~0.2 s per second of audio)."""
+    def __init__(self, base_url, model="parakeet", connect_timeout=3):
+        self.u = urllib.parse.urlsplit(base_url.rstrip("/") + "/audio/transcriptions")
+        self.model, self.connect_timeout, self.c, self.lock = model, connect_timeout, None, threading.Lock()
+
+    def _open(self):
+        cls = http.client.HTTPSConnection if self.u.scheme == "https" else http.client.HTTPConnection
+        c = cls(self.u.hostname, self.u.port, timeout=self.connect_timeout); c.connect()
+        return c
+
+    def warm(self):
+        with self.lock:
+            if self.c is None:
+                try: self.c = self._open()
+                except OSError: pass                            # the real request will report it properly
+
+    def close(self):
+        with self.lock:
+            if self.c: self.c.close(); self.c = None
+
+    def transcribe(self, pcm, timeout=None):
+        timeout = timeout or 3 + len(pcm) / SR * 0.6
+        bnd = uuid.uuid4().hex
+        body = b"".join([
+            f"--{bnd}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n{self.model}\r\n".encode(),
+            f"--{bnd}\r\nContent-Disposition: form-data; name=\"response_format\"\r\n\r\njson\r\n".encode(),
+            f"--{bnd}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\nContent-Type: audio/wav\r\n\r\n".encode(),
+            wav_bytes(pcm), f"\r\n--{bnd}--\r\n".encode()])
+        with self.lock:
+            for attempt in (0, 1):
+                reused = self.c is not None
+                try:
+                    if self.c is None: self.c = self._open()
+                    self.c.sock.settimeout(timeout)
+                    self.c.request("POST", self.u.path, body, {"Content-Type": f"multipart/form-data; boundary={bnd}"})
+                    r = self.c.getresponse(); data = r.read()
+                    if r.status != 200:
+                        raise RuntimeError(f"HTTP {r.status}: {data[:200]!r}")
+                    if r.will_close: self.c.close(); self.c = None
+                    return json.loads(data).get("text", "").strip()
+                except (http.client.RemoteDisconnected, ConnectionResetError, BrokenPipeError,
+                        http.client.CannotSendRequest, http.client.ResponseNotReady) as ex:
+                    if self.c: self.c.close()
+                    self.c = None
+                    if not reused or attempt: raise                    # a fresh connection failed: real failure
+                except Exception:
+                    if self.c: self.c.close()
+                    self.c = None
+                    raise
+
+
 def transcribe(base_url, pcm, model="parakeet", timeout=None, connect_timeout=3):
-    """POST to an OpenAI-compatible /audio/transcriptions. Returns text (may be '').
-    Dead/unreachable server fails within connect_timeout; a stalled upload/response within `timeout`
-    (scaled to audio length: a healthy Pi needs ~0.2 s per second of audio)."""
-    timeout = timeout or 3 + len(pcm) / SR * 0.6
-    u = urllib.parse.urlsplit(base_url.rstrip("/") + "/audio/transcriptions")
-    bnd = uuid.uuid4().hex
-    body = b"".join([
-        f"--{bnd}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n{model}\r\n".encode(),
-        f"--{bnd}\r\nContent-Disposition: form-data; name=\"response_format\"\r\n\r\njson\r\n".encode(),
-        f"--{bnd}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\nContent-Type: audio/wav\r\n\r\n".encode(),
-        wav_bytes(pcm), f"\r\n--{bnd}--\r\n".encode()])
-    c = (http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection)(u.hostname, u.port,
-                                                                                             timeout=connect_timeout)
-    try:
-        c.connect(); c.sock.settimeout(timeout)
-        c.request("POST", u.path, body, {"Content-Type": f"multipart/form-data; boundary={bnd}"})
-        r = c.getresponse()
-        if r.status != 200:
-            raise RuntimeError(f"HTTP {r.status}: {r.read(200)!r}")
-        return json.load(r).get("text", "").strip()
-    finally:
-        c.close()
+    """One-off request (bench/tests)."""
+    c = Conn(base_url, model, connect_timeout)
+    try: return c.transcribe(pcm, timeout)
+    finally: c.close()
 
 
 # A phrase cut at a pause often comes back ending in "." even mid-sentence. Drop it when the next phrase

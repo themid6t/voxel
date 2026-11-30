@@ -16,6 +16,26 @@ however long you spoke:
 
 These were measured with `bench.py` on 126 real dictations. A 53s paragraph took 0.88s with dictd against 9.6s whole.
 
+## Keys
+| Do this | What happens |
+|---|---|
+| Hold **Ctrl+Meta**, talk, let go | Dictate; the text is pasted when you let go |
+| Tap Ctrl+Meta twice quickly | Hands-free: keeps recording with no keys held. Tap once more to stop and paste |
+| **Esc** while hands-free | Cancel; nothing is pasted |
+| **Ctrl+Meta+V** | Paste the last dictation again (e.g. it landed in the wrong window) |
+| Right-click the pill | Menu with the options below |
+
+Esc doesn't cancel while you're holding Ctrl+Meta, because Ctrl+Meta+Esc is KDE's "Kill Window" shortcut.
+
+## Text clean-up (no extra delay; all local)
+- **Word list:** `~/.config/dictd/words.txt` (created on first run, with instructions; menu → *Edit word list…*).
+  - A line like `wrong phrase => right phrase` replaces that phrase.
+  - A plain word like `tailscale` is the correct spelling. It also fixes the word when it comes out split up, e.g. "tail scale" or "tail-scale".
+  - Changes apply on the next dictation, without a restart.
+- **Filler words** (uh, um, er, hmm, ...) are kept by default. Turn *Keep filler words* off in the menu to drop them.
+- **Times:** "at 430" becomes "at 4:30", and "1015 am" becomes "10:15 am". This only happens after at/by/around/until/before/after,
+  or before am/pm/o'clock, so "room 430" and "430 rupees" are left alone. Menu → *Format times* turns it off.
+
 ## How it behaves
 - **Cuts happen only at pauses.** Speak 60s without a gap and it is sent as one piece. That is slower, but no words get cut mid-way.
 - **Silence is never sent.** Trailing silence is dropped, and taps shorter than 0.3s are ignored.
@@ -27,7 +47,8 @@ These were measured with `bench.py` on 126 real dictations. A 53s paragraph took
 - **Two servers:** a primary and an optional fallback.
   - A dead server is detected within 3s, and the fallback is then preferred for 60s.
   - If both fail, you get a notification and the audio is saved to `~/.local/share/dictd/failed-*.wav`.
-- **History:** every dictation is logged to `~/.local/share/dictd/history.log`.
+- **History:** every dictation is logged to `~/.local/share/dictd/history.log`, which keeps the last 5000 lines.
+- **Connection:** opened the moment you press the keys, and reused for every phrase of that dictation.
 
 ### Overlay
 A small pill on the right edge of the screen, halfway down and standing vertically. It never takes keyboard focus.
@@ -35,9 +56,14 @@ A small pill on the right edge of the screen, halfway down and standing vertical
 - **Move it:** drag it anywhere. Near the left or right edge it turns vertical and snaps to the edge;
   near the top or bottom it docks there horizontally; elsewhere it floats. A docked pill grows out of its edge.
   The spot is saved in `~/.config/dictd/overlay.json`.
-- **Reset it:** double-click the pill to send it back to the right edge.
+- **Reset it:** double-click the pill (or menu → *Reset position*) to send it back to the right edge.
+- **Right-click menu:**
+  - pause dictation (the pill turns amber; pausing always ends when dictd restarts);
+  - filler words on/off and times on/off (saved in `~/.config/dictd/settings.json`);
+  - paste last dictation, edit the word list, open history, reset position.
+- **Hides while idle** when the active window is full-screen (video, presentations).
 
-- **Idle:** a dim lozenge.
+- **Idle:** a dim lozenge. **Paused:** amber. **Hands-free:** recording, plus a small red dot.
 - **Recording:** a black pill whose white bars follow your voice.
 - **Processing:** pulsing dots.
 - **Heard nothing:** a quick red blip, then back to idle.
@@ -81,12 +107,14 @@ Live log: `journalctl --user -u dictd -f`
 
 ## Files
 - `dictd.py`: the service (keys, mic, pause segmentation, transcription queue, paste).
-- `core.py`: Silero VAD pause segmenter and HTTP client. `uv run core.py file.wav` runs a self-check.
+- `core.py`: Silero VAD pause segmenter and keep-alive HTTP client. `uv run core.py file.wav` runs a self-check.
+- `text.py`: word list, filler words, times. `uv run text.py` runs its self-check.
 - `overlay.py`: the pill (PyQt6, runs as a child process).
 - Tests:
   - `bench.py`: replays recordings to tune `DICTD_PAUSE_MS`.
   - `test_session.py`: plays a file as the mic.
   - `test_paste.py`: checks pasting into konsole and kate.
-  - `test_e2e.py`: drives the live service through a virtual mic and keyboard.
+  - `test_e2e.py`: drives the live service through a virtual mic and keyboard (`E2E_LOCK=1` for hands-free).
+  - `test_keys.py`: every hotkey case (hold, tap, lock, Ctrl+Meta+V, Esc, other shortcuts).
 
 `silero_vad.onnx` is [Silero VAD](https://github.com/snakers4/silero-vad) v5 (MIT).
