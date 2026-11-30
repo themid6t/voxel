@@ -4,28 +4,37 @@
   rec/lock -> also a tiny red dot (steady; slowly pulsing when hands-free)      paused -> amber lozenge until another state
   nope -> brief red blip       settings <json> -> {"paused","fillers","numbers","media","sounds","enter","has_last",
                                                    "keys": {"hold","hold2","repaste","cancel"}}
-  last <text> -> the last dictation, shown in a note when you hover the pill for a moment
+  last <text> -> the last dictation, shown in a note when you hover the pill for a moment (double-click it to fix it)
+  partial <text> -> live transcript so far, shown in a small bubble beside the pill while recording/transcribing
+                    (empty = hide); it lingers 1.2 s after the paste. Menu "Show live text" (overlay.json key live).
+  stats <json> -> {"words_today","words_week","words_all","dictations_today","minutes_saved_today"}: menu header
 Default spot: right edge, vertically centred (the pill stands vertical there).
 Drag it anywhere: near an edge it docks there (vertical on left/right) and grows out of that edge. Docked, it also
 snaps to the edge's 1/8, 1/4 ... 7/8 points when dropped within 40 px of one (ticks show them while dragging).
 The spot is saved in ~/.config/voxel/overlay.json. Double-click the pill to put it back at the default.
 Right-click it for a menu; scroll on it to flip through the styles. Idle/paused pill hides while the active
-window is full-screen. Menu "Size", "Accent", "Fade when idle" (to 25% after 4 s) and "Hide when idle" are kept in
-overlay.json too (keys size, accent, fade, hide). A hidden pill comes back while the mouse touches the screen edge
+window is full-screen. Menu "Size", "Accent", "Idle visibility" (opacity after 4 s idle: Full 100%, Soft 60%,
+Faint 35%, Ghost 15%) and "Hide when idle" are kept in overlay.json too (keys size, accent, idle_opacity, hide; an
+old "fade": true means Soft, false Full). A hidden pill comes back while the mouse touches the screen edge
 where it is docked (a 4 px strip); a floating one, while over its spot. Fallback: set "hide": false in overlay.json.
 voxel starts this and writes one command per line to its stdin:
-  idle | rec | lock | lvl <0..1> | busy | msg <text> | nope | paused | last <text> | settings <json>
+  idle | rec | lock | lvl <0..1> | busy | msg <text> | nope | paused | last <text> | partial <text> | stats <json>
+  | settings <json>   (settings also has "commands", "history_days")
 and reads one command per line from its stdout (menu actions; nothing else is printed there):
   pause | resume | fillers keep | fillers drop | numbers on | numbers off | media on | media off
   | sounds on | sounds off | enter on | enter off | repaste
   | capture hold | capture hold2 | capture repaste | capture cancel | clear hold2   (voxel then asks for the keys in a msg)
-  | history <days, 0 = forever> | clear history
+  | history <days, 0 = forever> | clear history | commands on | commands off
+  | stats (asks for a fresh stats line; sent when the menu opens) | open stats
+  | fix {"old": <text>, "new": <text>}   (single-line JSON, from "Fix last dictation…")
 Try it alone: uv run overlay.py --demo"""
 import json, math, os, random, shutil, subprocess, sys, threading, time
 os.environ.setdefault("QT_QPA_PLATFORM", "xcb")   # Wayland apps can't place their own windows; XWayland can
-from PyQt6.QtCore import Qt, QTimer, QSocketNotifier, QRectF, QPointF, QPoint, QRect
-from PyQt6.QtGui import QPainter, QColor, QFont, QFontMetrics, QPainterPath, QRegion, QTextLayout, QTextOption
-from PyQt6.QtWidgets import QApplication, QWidget, QMenu, QLabel
+from PyQt6.QtCore import Qt, QTimer, QSocketNotifier, QRectF, QPointF, QPoint, QRect, QSize
+from PyQt6.QtGui import (QPainter, QColor, QFont, QFontMetrics, QPainterPath, QRegion, QTextLayout, QTextOption,
+                         QKeySequence, QShortcut, QCursor)
+from PyQt6.QtWidgets import (QApplication, QWidget, QMenu, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout,
+                             QHBoxLayout)
 from PyQt6.QtGui import QActionGroup
 import styles
 
@@ -35,6 +44,7 @@ MSG_T = 32                         # thickness of the text note (all styles)
 EDGE_GAP, SNAP = 6, 90             # px from the screen edge when docked; how close counts as "at the edge"
 KEYS = dict(hold="ctrl+meta", hold2="", repaste="v", cancel="esc")   # voxel's defaults, until its settings line says otherwise
 SIZES = {"Small": 0.75, "Medium": 1.0, "Large": 1.25}
+IDLE_VIS = {"Full": 1.0, "Soft": 0.6, "Faint": 0.35, "Ghost": 0.15}   # pill opacity after 4 s idle
 SNAP_PT = 40                       # docked: snap along the edge to its 1/8 .. 7/8 points when this close
 STRIP = 4                          # hidden pill: px along the docked screen edge that bring it back on hover
 FLAGS = (Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
@@ -49,6 +59,13 @@ QMenu::item:selected { background: rgba(255,255,255,30); }
 QMenu::item:disabled { color: rgba(255,255,255,90); }
 QMenu::separator { height: 1px; background: rgba(255,255,255,40); margin: 4px 8px; }"""
 NOTE_CSS = "QLabel { color: rgba(255,255,255,235); padding: 8px 11px; }"
+FIX_CSS = """QPlainTextEdit { background: rgba(255,255,255,14); color: white; border: 1px solid rgba(255,255,255,40);
+  border-radius: 6px; padding: 4px; font-size: 13px; selection-background-color: rgba(255,255,255,70); }
+QPushButton { background: rgba(255,255,255,22); color: white; border: none; border-radius: 6px; padding: 5px 14px;
+  font-size: 12px; }
+QPushButton:hover { background: rgba(255,255,255,40); }
+QPushButton:default { background: rgba(255,255,255,60); }"""
+LIVE_W, LIVE_LINES, LIVE_CHARS, LIVE_LINGER, FRESH = 320, 2, 140, 1.2, 0.25   # bubble; FRESH: word fade-in, s
 
 
 def out(cmd):
@@ -105,32 +122,126 @@ def wrap(text, font, width=254, lines=4):
     return "\n".join(out)
 
 
+def tail(text, font, width=LIVE_W, lines=LIVE_LINES, chars=LIVE_CHARS):
+    """The end of text that fits `lines` lines of `width` px (and ~`chars` chars), starting at a word, "…" if cut."""
+    words = text.split(" "); cut = False
+    while len(words) > 1 and (len(" ".join(words)) > chars
+                              or wrap(("… " if cut else "") + " ".join(words), font, width, 99).count("\n") >= lines):
+        words.pop(0); cut = True
+    s = ("… " if cut else "") + " ".join(words)
+    return [l.rstrip() for l in wrap(s, font, width, lines).split("\n")]
+
+
+def beside(w, pr, side, g, gap):
+    """Move window w next to pill rect pr (global): on the inner side, away from the docked edge; above (or below
+    when there is no room) when floating."""
+    ww, h, c = w.width(), w.height(), pr.center()
+    x, y = c.x() - ww / 2, c.y() - h / 2
+    if side == "right": x = pr.left() - gap - ww
+    elif side == "left": x = pr.right() + gap
+    elif side == "top" or (side is None and pr.top() - gap - h < g.top()): y = pr.bottom() + gap
+    else: y = pr.top() - gap - h
+    w.move(int(min(max(x, g.left()), g.right() + 1 - ww)), int(min(max(y, g.top()), g.bottom() + 1 - h)))
+
+
+def bubble_bg(w, op=1.0):
+    p = QPainter(w); p.setRenderHint(QPainter.RenderHint.Antialiasing); p.setOpacity(op)
+    p.setPen(QColor(255, 255, 255, 30)); p.setBrush(QColor(14, 14, 16, 235))
+    p.drawRoundedRect(QRectF(w.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 10, 10)
+    return p
+
+
 class Note(QLabel):
-    """Last dictation, shown next to the pill on hover. Its own little window: never focused."""
-    def __init__(self):
+    """Last dictation, shown next to the pill on hover. Its own little window: never focused. Double-click: fix it."""
+    def __init__(self, on_double=None):
         super().__init__(None, FLAGS)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setTextFormat(Qt.TextFormat.PlainText); self.setStyleSheet(NOTE_CSS)
         font = QFont(); font.setPixelSize(12); self.setFont(font)
+        self.on_double = on_double
 
     def paintEvent(self, ev):
-        p = QPainter(self); p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setPen(QColor(255, 255, 255, 30)); p.setBrush(QColor(14, 14, 16, 235))
-        p.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 10, 10); p.end()
+        bubble_bg(self).end()
         super().paintEvent(ev)
+
+    def mouseDoubleClickEvent(self, ev):
+        if self.on_double and ev.button() == Qt.MouseButton.LeftButton: self.hide(); self.on_double()
 
     def show_at(self, text, pr, side, g, gap):
         """pr: pill rect (global). Sits on the pill's inner side, away from the docked edge (above when floating)."""
         self.setText(wrap(text, self.font())); self.adjustSize()
-        w, h, c = self.width(), self.height(), pr.center()
-        x, y = c.x() - w / 2, c.y() - h / 2
-        if side == "right": x = pr.left() - gap - w
-        elif side == "left": x = pr.right() + gap
-        elif side == "top" or (side is None and pr.top() - gap - h < g.top()): y = pr.bottom() + gap
-        else: y = pr.top() - gap - h
-        self.move(int(min(max(x, g.left()), g.right() + 1 - w)), int(min(max(y, g.top()), g.bottom() + 1 - h)))
-        self.show()
+        beside(self, pr, side, g, gap); self.show()
+
+
+class Live(QWidget):
+    """Live transcript bubble beside the pill while dictating: the tail of the text, new words fading in.
+    Like Note but never takes the mouse either (clicks go to the app underneath)."""
+    PAD_X, PAD_Y = 10, 6
+
+    def __init__(self):
+        super().__init__(None, FLAGS | Qt.WindowType.WindowTransparentForInput)
+        for a in (Qt.WidgetAttribute.WA_TranslucentBackground, Qt.WidgetAttribute.WA_ShowWithoutActivating,
+                  Qt.WidgetAttribute.WA_TransparentForMouseEvents):
+            self.setAttribute(a)
+        self.font_ = QFont(); self.font_.setPixelSize(12)
+        self.text, self.lines, self.fresh, self.fresh_t, self.op, self.painted_k = "", [], 0, 0.0, 0.0, 1.0
+
+    def set_text(self, text):
+        """New partial: the words past the part both texts share fade in."""
+        old, new = self.text.split(), text.split()
+        same = next((i for i, (a, b) in enumerate(zip(old, new)) if a != b), min(len(old), len(new)))
+        if len(new) > same: self.fresh, self.fresh_t, self.painted_k = len(new) - same, time.time(), 0.0
+        self.text, self.lines = text, tail(text, self.font_)
+        fm = QFontMetrics(self.font_)
+        self.resize(max(fm.horizontalAdvance(l) for l in self.lines) + 2 * self.PAD_X + 1,
+                    len(self.lines) * fm.lineSpacing() + 2 * self.PAD_Y)
+        self.update()
+
+    def paintEvent(self, _):
+        p = bubble_bg(self, self.op); p.setFont(self.font_); fm = QFontMetrics(self.font_)
+        k = self.painted_k = min(1.0, (time.time() - self.fresh_t) / FRESH)   # 0 -> 1 while the newest words come in
+        words = [l.split(" ") for l in self.lines]; left = sum(map(len, words))   # words not yet drawn
+        y = self.PAD_Y + fm.ascent()
+        for line in words:
+            x = self.PAD_X
+            for wd in line:
+                new = left <= self.fresh; left -= 1
+                p.setPen(QColor(255, 255, 255, int(230 * (k if new else 1.0))))
+                p.drawText(QPointF(x, y + (3 * (1 - k) if new else 0)), wd)
+                x += fm.horizontalAdvance(wd + " ")
+            y += fm.lineSpacing()
+        p.end()
+
+
+class Fixer(QWidget):
+    """Small editor for the last dictation. Unlike everything else here it takes keyboard focus (a real window)."""
+    def __init__(self, text, on_save):
+        super().__init__(None, Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint
+                         | Qt.WindowType.WindowStaysOnTopHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)   # closing it must not end the overlay
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.setWindowTitle("Fix last dictation"); self.setStyleSheet(FIX_CSS)
+        self.old, self.on_save = text, on_save
+        self.ed = QPlainTextEdit(text); self.ed.selectAll()
+        cancel, save = QPushButton("Cancel"), QPushButton("Save"); save.setDefault(True)
+        cancel.clicked.connect(self.close); save.clicked.connect(self.save)
+        row = QHBoxLayout(); row.addStretch(); row.addWidget(cancel); row.addWidget(save)
+        lay = QVBoxLayout(self); lay.setContentsMargins(10, 10, 10, 10); lay.addWidget(self.ed); lay.addLayout(row)
+        for keys, fn in (("Ctrl+Return", self.save), ("Ctrl+Enter", self.save), ("Esc", self.close)):
+            QShortcut(QKeySequence(keys), self, fn)
+    def sizeHint(self): return QSize(340, 160)                         # also what menu_pos() places by
+
+    def paintEvent(self, _): bubble_bg(self).end()
+
+    def showEvent(self, ev):
+        super().showEvent(ev); self.raise_(); self.activateWindow(); self.ed.setFocus()
+
+    def save(self):
+        new = self.ed.toPlainText()
+        if new.strip() and new != self.old: self.on_save(self.old, new)
+        self.close()
 
 
 class Ticks(QWidget):
@@ -174,10 +285,15 @@ class Pill(QWidget):
         pick = lambda key, opts, dflt: conf.get(key) if conf.get(key) in opts else dflt
         self.style = pick("style", styles.STYLES, styles.DEFAULT)
         self.size_name, self.accent = pick("size", SIZES, "Medium"), pick("accent", styles.ACCENTS, "Red")
-        self.fade, self.hide = bool(conf.get("fade", True)), bool(conf.get("hide", False))
+        self.idle_opacity = conf.get("idle_opacity") if conf.get("idle_opacity") in IDLE_VIS.values() \
+            else 1.0 if conf.get("fade") is False else IDLE_VIS["Soft"]
+        self.hide = bool(conf.get("hide", False))
+        self.live = bool(conf.get("live", True))       # "Show live text"
+        self.bubble, self.partial, self.live_t = Live(), "", 0.0   # live_t: last time we were recording/busy
+        self.stats, self.stats_act, self.fixer, self.note_grace = None, None, None, 0.0
         self.ticks = Ticks()
-        self.last, self.note, self.hover, self.hover_t, self.idle_t, self.wheel = "", Note(), False, 0.0, 0.0, 0
-        self.op = 1.0                                  # pill opacity: 1, 0.25 when faded, 0 when hidden
+        self.last, self.note, self.hover, self.hover_t, self.idle_t, self.wheel = "", Note(self.open_fixer), False, 0.0, 0.0, 0
+        self.op = 1.0                                  # pill opacity: 1, idle_opacity when faded, 0 when hidden
         self.cur = dict(w=self.size("idle")[0], h=self.size("idle")[1], red=0.0, amb=0.0)   # w: length, h: thickness
         self.peaks, self.hist, self.st, self.clock, self.preview_until = [0.0] * BARS, [0.0] * 48, {}, 0.0, 0.0
         self.level = 0.0                               # smoothed mic level
@@ -186,7 +302,7 @@ class Pill(QWidget):
         self.t, self.drag, self.mask_ = 0.0, None, None
         self._shown = None
         self.settings = dict(paused=False, fillers=False, numbers=True, media=True, sounds=False, enter=False,
-                             has_last=False, keys=KEYS)
+                             commands=True, has_last=False, keys=KEYS)
         self.menu, self.fs = None, False               # fs: written by the poll thread, read by tick
         self.shield = Shield(lambda: self.close_menu())
         self.menu_timer = QTimer(self, singleShot=True, interval=8000)   # menu may miss outside clicks (XWayland)
@@ -232,7 +348,7 @@ class Pill(QWidget):
     def save(self):
         os.makedirs(os.path.dirname(CONF), exist_ok=True)
         json.dump({"pos": [self.anchor.x(), self.anchor.y()], "style": self.style, "size": self.size_name,
-                   "accent": self.accent, "fade": self.fade, "hide": self.hide}, open(CONF, "w"))
+                   "accent": self.accent, "idle_opacity": self.idle_opacity, "hide": self.hide, "live": self.live}, open(CONF, "w"))
 
     def side(self):
         """Screen edge the pill is docked to (left/right/top/bottom), or None when floating."""
@@ -314,7 +430,7 @@ class Pill(QWidget):
         self.hover, self.hover_t = True, self.t
 
     def leaveEvent(self, ev=None):
-        self.hover = False; self.note.hide()
+        self.hover, self.note_grace = False, time.time() + 0.3     # time to cross the gap onto the note (to fix it)
 
     def wheelEvent(self, ev):
         d = ev.angleDelta(); self.wheel += d.y() or d.x(); ev.accept()
@@ -352,6 +468,10 @@ class Pill(QWidget):
         s, m = self.settings, StayMenu()
         m.setWindowFlags(m.windowFlags() | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint)
         m.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground); m.setStyleSheet(MENU_CSS)
+        self.stats_act = m.addAction(""); self.stats_act.setEnabled(False); self.show_stats(True)   # header, from stats
+        hf = QFont(); hf.setPixelSize(11); self.stats_act.setFont(hf)
+        m.addAction("Open stats…", lambda: out("open stats"))
+        m.addSeparator()
         def toggle(label, key, on, off):
             a = m.addAction(label); a.setCheckable(True); a.setChecked(bool(s[key]))
             a.toggled.connect(lambda v: (s.__setitem__(key, v), out(on if v else off)))   # optimistic
@@ -361,7 +481,9 @@ class Pill(QWidget):
         toggle("Pause music while dictating", "media", "media on", "media off")
         toggle("Play start/stop sounds", "sounds", "sounds on", "sounds off")
         toggle("Press Enter after pasting", "enter", "enter on", "enter off")
+        toggle("Voice commands (new line, send it, scratch that)", "commands", "commands on", "commands off")
         m.addAction("Paste last dictation", lambda: out("repaste")).setEnabled(bool(s["has_last"]))
+        m.addAction("Fix last dictation…", self.open_fixer).setEnabled(bool(self.last))
         def submenu(title):
             sm = StayMenu(title, m); m.addMenu(sm); sm.setStyleSheet(MENU_CSS); sm.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
             sm.setWindowFlags(sm.windowFlags() | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint)
@@ -386,7 +508,11 @@ class Pill(QWidget):
         for title, key, opts in (("Size", "size_name", SIZES), ("Accent", "accent", styles.ACCENTS)):
             sm, grp = submenu(title)
             for name in opts: choice(sm, grp, name, getattr(self, key), lambda n, key=key: self.set_pref(key, n))
-        for label, key in (("Fade when idle", "fade"), ("Hide when idle", "hide")):
+        sm, grp = submenu("Idle visibility")
+        cur = next((n for n, v in IDLE_VIS.items() if v == self.idle_opacity), None)
+        for name in IDLE_VIS:
+            choice(sm, grp, name, cur, lambda n: (setattr(self, "idle_opacity", IDLE_VIS[n]), self.save()))
+        for label, key in (("Hide when idle", "hide"), ("Show live text", "live")):
             a = m.addAction(label); a.setCheckable(True); a.setChecked(getattr(self, key))
             a.toggled.connect(lambda v, key=key: (setattr(self, key, v), self.save()))
         m.addSeparator()
@@ -407,6 +533,7 @@ class Pill(QWidget):
         m.aboutToHide.connect(self.menu_timer.stop); m.aboutToHide.connect(self.shield.hide)
         self.shield.setGeometry(self.screen_geo()); self.shield.show()
         self.menu = m; m.popup(self.menu_pos(m, pos)); self.menu_timer.start()
+        out("stats")                                                   # the reply updates the header
 
     def menu_pos(self, m, cursor):
         """Next to the pill, on the side facing into the screen; at the cursor when the pill floats."""
@@ -420,8 +547,30 @@ class Pill(QWidget):
                       max(g.top() + 4, min(y, g.bottom() - sz.height() - 4)))
 
     def close_menu(self):
-        self.shield.hide()
+        self.shield.hide(); self.stats_act = None
         if self.menu: self.menu.close(); self.menu.deleteLater(); self.menu = None
+
+    def show_stats(self, opening=False):
+        """Menu header: "812 words today · ~14 min saved"; hidden until voxel has sent stats. Never appears in an
+        open menu (the rows would jump under the mouse): stats are also asked for at startup."""
+        a, st = self.stats_act, self.stats
+        if not a: return
+        try:
+            text = f"{int(st['words_today']):,} words today"
+            if float(st.get("minutes_saved_today") or 0) >= 1: text += f" · ~{round(float(st['minutes_saved_today']))} min saved"
+        except (TypeError, KeyError, ValueError): text = ""
+        a.setText(text); a.setVisible(bool(text) and (opening or a.isVisible()))
+
+    def open_fixer(self):
+        if not self.last: return
+        self.close_menu()
+        if self.fixer: self.fixer.close()
+        f = self.fixer = Fixer(self.last, self.fixed)
+        f.destroyed.connect(lambda: setattr(self, "fixer", None) if self.fixer is f else None)
+        f.move(self.menu_pos(f, QCursor.pos())); f.show()
+
+    def fixed(self, old, new):
+        out("fix " + json.dumps({"old": old, "new": new})); self.last = new
 
     def edit_words(self):
         if not os.path.exists(WORDS):
@@ -449,7 +598,20 @@ class Pill(QWidget):
             except ValueError: pass
             return
         if cmd == "last":
-            self.last = arg.strip(); return
+            self.last = arg.strip()
+            if self.last and self.bubble.isVisible() and self.partial: self.bubble.set_text(self.last)  # final text
+            return
+        if cmd == "partial":
+            self.partial = arg.strip()
+            if self.partial: self.bubble.set_text(self.partial)
+            else: self.bubble.op = 0.0; self.bubble.hide()             # new recording / cancelled
+            return
+        if cmd == "stats":
+            try:
+                v = json.loads(arg)
+                if isinstance(v, dict): self.stats = v; self.show_stats()
+            except ValueError: pass
+            return
         if cmd == "settings":
             try:
                 v = json.loads(arg)
@@ -487,12 +649,15 @@ class Pill(QWidget):
         moving = s not in ("idle", "paused") or self.drag is not None
         awake = moving or self.hover or self.menu_open()
         if awake or s != "idle": self.idle_t = self.t
-        goal = 1.0 if awake else 0.0 if self.hide else 0.25 if self.fade and self.t - self.idle_t > 4 else 1.0
+        goal = 1.0 if awake else 0.0 if self.hide else self.idle_opacity if self.t - self.idle_t > 4 else 1.0
         if abs(goal - self.op) > 0.005:
             self.op += (goal - self.op) * (0.3 if goal > self.op else 0.08); moving = True
         else: self.op = goal
-        if s not in ("idle", "paused") and self.note.isVisible(): self.note.hide()      # pill grows: get out of its way
-        if self.hover and not self.note.isVisible() and self.t - self.hover_t > 0.4 and not (moving or self.menu_open()):
+        if self.note.isVisible() and (s not in ("idle", "paused") or self.bubble.isVisible()   # pill grows: get out of its way
+                                      or not (self.hover or self.note.underMouse() or time.time() < self.note_grace)):
+            self.note.hide()
+        if self.hover and not self.note.isVisible() and self.t - self.hover_t > 0.4 and not (moving or self.menu_open()
+                                                                                         or self.bubble.isVisible()):
             pr = self.pill_rect()[0].translated(self.x(), self.y())
             self.note.show_at(self.last or "No dictation yet", pr, self.side(), self.screen_geo(), 16 * self.k + 4)
         if self.preview_until and time.time() < self.preview_until:   # fake voice for the style preview
@@ -509,11 +674,27 @@ class Pill(QWidget):
             self.bars[i] += (goal - self.bars[i]) * 0.35
             self.peaks[i] = max(self.bars[i], self.peaks[i] - 0.012)
         self.hist = self.hist[1:] + [self.level if self.shown_state() in ("rec", "lock") else 0.0]
+        self.tick_bubble()
         r = self.hit_rect()                                  # pill + glow/grab margin; rest clicks through
         if r != self.mask_:
             self.mask_ = r; self.setMask(QRegion(r)); moving = True
         if moving or self.isVisible() != self._shown:          # settled idle pill: no repaints (saves CPU)
             self._shown = self.isVisible(); self.update()
+
+    def tick_bubble(self):
+        """Live text: fades in beside the pill while recording/busy, out LIVE_LINGER s after that. Idle: no work."""
+        b, now = self.bubble, time.time()
+        if self.state in ("rec", "lock", "busy"): self.live_t = now
+        want = self.live and bool(self.partial) and now - self.live_t < LIVE_LINGER
+        if not want and not b.isVisible(): return
+        goal = 1.0 if want else 0.0
+        if b.op != goal:
+            b.op = goal if abs(goal - b.op) < 0.05 else b.op + (goal - b.op) * 0.25
+            if b.op == 0.0: b.hide(); return
+            b.update()
+        elif b.painted_k < 1: b.update()                               # newest words still fading in
+        beside(b, self.pill_rect()[0].translated(self.x(), self.y()), self.side(), self.screen_geo(), 16 * self.k + 4)
+        if not b.isVisible(): b.show()
 
     def paintEvent(self, _):
         if self.op < 0.005: return
@@ -568,6 +749,7 @@ def main():
             *lines, buf = buf.split(b"\n")
             for l in lines: pill.command(l.decode(errors="replace"))
         sn = QSocketNotifier(0, QSocketNotifier.Type.Read); sn.activated.connect(read)
+        out("stats")                                         # so the menu header is there the first time
     sys.exit(app.exec())
 
 

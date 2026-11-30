@@ -1,4 +1,6 @@
-"""Post-process a Parakeet transcript before it is pasted: fillers, word list, spoken times."""
+"""Post-process a Parakeet transcript before it is pasted: fillers, word list, spoken times, voice commands,
+casing; and learn word-list rules from a corrected dictation."""
+import difflib
 import os
 import re
 
@@ -81,19 +83,90 @@ def fix_times(text: str) -> str:
     return _TRIGGER.sub(lambda m: m[0] if m[4] == "00" else f"{m[1]} {int(m[2])}:{m[4]}", text)
 
 
-def clean(text: str, fillers: bool = True, numbers: bool = True, words_path: str = WORDS_PATH) -> str:
+def clean(text: str, fillers: bool = True, numbers: bool = True, words_path: str = None) -> str:
     if not text:
         return text or ""
     try:
         if not fillers:
             text = drop_fillers(text)
-        for _, pat, fix in load_rules(words_path):
+        for _, pat, fix in load_rules(words_path or WORDS_PATH):
             text = pat.sub(fix, text)
         if numbers:
             text = fix_times(text)
     except Exception:  # never break a paste over post-processing
         pass
     return text
+
+
+# Voice commands. A command counts only when it is a phrase of its own: at the start of the text or right after
+# punctuation / a newline, AND followed by punctuation, a newline or the end. With a short pause around a command,
+# Parakeet writes "Hello. New line. How are you?", so this catches real commands, while "a new line of products",
+# "please review and send it" or "don't scratch that." (no boundary before) stay plain text.
+# ponytail: said without any pause ("hello new line how are you") it is not a command; loosen only if that bites.
+_B = r"(?<![^.,!?;:\n])[ \t]*"                       # preceded by start, punctuation or newline (+ spaces)
+_E = r"(?:[.,!?;:]+|(?=[ \t]*(?:\n|$)))"              # followed by punctuation, or newline / end of text
+_SCRATCH = re.compile(rf"(?i){_B}scratch that{_E}")
+_NEWLINE = re.compile(rf"(?i){_B}new (line|paragraph){_E}")
+_ENTER = re.compile(rf"(?i){_B}(?:send it|press enter)[.,!?;:]*\s*$")
+
+
+def commands(text: str):
+    """-> (text, enter). "scratch that" deletes the sentence/phrase before it; "new line"/"new paragraph" insert
+    newlines; "send it"/"press enter" at the very end are removed and ask for Enter after the paste."""
+    while m := _SCRATCH.search(text):
+        head = text[:m.start()].rstrip().rstrip(".,!?;:")
+        head = head[:max(head.rfind(c) for c in ".!?\n") + 1]  # back to the previous sentence end / newline / start
+        rest = text[m.end():].lstrip(" \t")
+        text = head + (" " if head and rest and not head.endswith("\n") else "") + rest
+    text, enter = _ENTER.subn("", text)
+    text = _NEWLINE.sub(lambda m: "\n" if m[1].lower() == "line" else "\n\n", text)
+    return re.sub(r"[ \t]*\n[ \t]*", "\n", text).strip(" "), bool(enter)
+
+
+def sentence_case(text: str) -> str:
+    """Capitalise the first letter, and the first after . ? ! or a newline."""
+    return re.sub(r"(^|[.!?]\s+|\n\s*)([a-z])", lambda m: m[1] + m[2].upper(), text)
+
+
+def render(raw: str, case="lower", fillers=True, numbers=True, cmds=True, words_path=None):
+    """Raw model text -> (text to paste, enter requested by voice). case: lower | sentence | as-is."""
+    text = clean(raw if case == "as-is" else raw.lower(), fillers, numbers, words_path)
+    text, enter = commands(text) if cmds else (text, False)
+    return (sentence_case(text) if case == "sentence" else text), enter
+
+
+def _bare(s):
+    return re.sub(r"[^\w\s]", "", s).lower().split()
+
+
+def learn(old: str, new: str):
+    """Word-level diff of a corrected dictation -> [(wrong, right)] for each 1-3 word span replaced by 1-3 words.
+    Pure insertions/deletions and case/punctuation-only changes teach nothing."""
+    a, b, rules = old.split(), new.split(), []
+    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        if op != "replace" or not (1 <= i2 - i1 <= 3 and 1 <= j2 - j1 <= 3):
+            continue
+        wrong, right = (" ".join(w).strip(".,!?;:\"'()") for w in (a[i1:i2], b[j1:j2]))
+        if wrong and right and not re.search("=>|⏎", wrong + right) and _bare(wrong) != _bare(right):
+            rules.append((wrong.lower(), right))
+    return rules
+
+
+def add_rules(rules, words_path=None):
+    """Append the rules not already in the word list; returns those added."""
+    path = words_path or WORDS_PATH
+    try:
+        have = {(w.strip().lower(), r.strip()) for w, _, r in (l.partition("=>") for l in open(path, encoding="utf-8")
+                                                                  if "=>" in l and not l.lstrip().startswith("#"))}
+    except FileNotFoundError:
+        have = set()
+    new = [r for r in dict.fromkeys(rules) if r not in have]
+    if new:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a+", encoding="utf-8") as f:
+            f.seek(0); end_nl = f.read().endswith("\n") or f.tell() == 0
+            f.write(("" if end_nl else "\n") + "".join(f"{w} => {r}\n" for w, r in new))
+    return new
 
 
 if __name__ == "__main__":
@@ -138,4 +211,38 @@ if __name__ == "__main__":
                  "bought it at 430 rupees", "around 430 people", "after 345 days", "at 720p",
                  "at 144hz", "at 3.11 now", "until 4.30, ok"]:
         assert c(same) == same, (same, c(same))
+    # voice commands
+    cm = commands
+    assert cm("Hello. New line. How are you?") == ("Hello.\nHow are you?", False)
+    assert cm("dear john, new paragraph, thanks.") == ("dear john,\n\nthanks.", False)
+    assert cm("one. new line. new line. two") == ("one.\n\ntwo", False)
+    assert cm("New line. hi") == ("\nhi", False) and cm("list. new line") == ("list.\n", False)
+    assert cm("We should go. Actually no, scratch that. Let's stay.") == ("We should go. Let's stay.", False)
+    assert cm("I think we should go. Scratch that. We stay.") == ("We stay.", False)
+    assert cm("one.\ntwo three. scratch that.") == ("one.\n", False)
+    assert cm("foo. send it. scratch that.") == ("foo.", False)
+    assert cm("ok sounds good. Send it.") == ("ok sounds good.", True)
+    assert cm("ok. press enter") == ("ok.", True) and cm("Send it.") == ("", True)
+    for same in ["we launched a new line of products.", "please review and send it.", "don't scratch that.",
+                 "the new line character", "send it to bob. thanks", "print new line, then exit"]:
+        assert cm(same) == (same, False), (same, cm(same))
+    assert render("Hello. New line. How are you?", words_path=none) == ("hello.\nhow are you?", False)
+    assert render("Hello. New line. How are you?", cmds=False, words_path=none)[0] == "hello. new line. how are you?"
+    assert render("hello there. how are you? new line. fine!", "sentence", words_path=none)[0] == \
+        "Hello there. How are you?\nFine!"
+    assert render("Meet Bob at 430. Send it.", "as-is", words_path=none) == ("Meet Bob at 4:30.", True)
+    # learning from a fix
+    assert learn("deploy on k eights now.", "deploy on k8s now.") == [("k eights", "k8s")]
+    assert learn("ask john about cube control", "ask Jon about kubectl") == [("john", "Jon"), ("cube control", "kubectl")]
+    assert learn("hello world", "Hello, world!") == []                    # case / punctuation only
+    assert learn("we go now", "we go right now") == [] and learn("we go right now", "we go now") == []
+    assert learn("a b c d e f", "x y z w v u") == []                      # 6 words: too long to be a word fix
+    assert learn("send the open whisper repo.", "send the OpenWhispr repo.") == [("open whisper", "OpenWhispr")]
+    with tempfile.TemporaryDirectory() as d:
+        p = os.path.join(d, "words.txt")
+        open(p, "w").write("# comment => no\nk eights => k8s")
+        assert add_rules([("k eights", "k8s"), ("john", "Jon")], p) == [("john", "Jon")]
+        assert add_rules([("john", "Jon")], p) == []
+        assert open(p).read() == "# comment => no\nk eights => k8s\njohn => Jon\n"
+        assert clean("ask john", words_path=p) == "ask Jon"
     print("text.py ok")

@@ -1,8 +1,16 @@
 """voxel: hold-to-talk dictation. Transcribes each phrase at your pauses while you're still talking,
-pastes the whole thing (lowercase) when you let go.
+pastes the whole thing when you let go. Casing (lower by default), Enter and the trailing space follow per-app rules
+(settings "apps"), decided at paste time from the target window's class. Voice commands: "new line",
+"new paragraph", "scratch that", and "send it" / "press enter" at the end (see text.py).
+
+Overlay protocol additions (the rest is in overlay.py's docstring):
+  to the pill (stdin):    partial <text so far, one line, newlines as " ⏎ "; empty = clear>
+                          | stats <json: words_today, words_week, words_all, dictations_today, minutes_saved_today,
+                                   history_days>   (sent after each dictation and on "stats")
+  from the pill (stdout): fix <json {"old": ..., "new": ...}> | stats | open stats | commands on | commands off
 
 Env: VOXEL_PRIMARY, VOXEL_FALLBACK, VOXEL_HOTKEY (default "ctrl+meta"), VOXEL_PAUSE_MS, VOXEL_OVERLAY(_POS)."""
-import os, glob, json, queue, re, selectors, subprocess, sys, threading, time, datetime
+import os, glob, html, json, queue, re, selectors, subprocess, sys, threading, time, datetime
 import evdev
 import numpy as np
 from evdev import ecodes as e
@@ -59,16 +67,36 @@ primary_down_until = 0.0
 
 
 SETTINGS = os.path.expanduser("~/.config/voxel/settings.json")
-settings = {"fillers": True, "numbers": True, "media": True, "sounds": False, "enter": False, "history_days": 30}          # persisted; toggled from the pill's right-click menu
+# per-app rules: window-class substring (case-insensitive, first match wins) -> enter, case (lower|sentence|as-is), space
+APPS = {"slack": {"enter": True}, "discord": {"enter": True}, "thunderbird": {"case": "sentence"}}
+settings = {"fillers": True, "numbers": True, "media": True, "sounds": False, "enter": False, "history_days": 30,
+            "commands": True, "apps": APPS}          # persisted; toggled from the pill's right-click menu
+DEFAULTS = dict(settings, keys=KEYS)
+
+
+def _valid(k, v):
+    """settings.json is hand-editable: a value of the wrong type falls back to its default."""
+    if k == "keys": return isinstance(v, dict) and all(isinstance(a, str) and isinstance(b, str) for a, b in v.items())
+    if k == "history_days": return type(v) is int and v >= 0
+    if k == "apps": return isinstance(v, dict) and all(isinstance(r, dict) for r in v.values())
+    return type(v) is bool if isinstance(DEFAULTS.get(k), bool) else True
+
+
 try:
-    settings.update(json.load(open(SETTINGS)))
+    _saved = json.load(open(SETTINGS))
+    _saved = _saved if isinstance(_saved, dict) else {}
 except Exception:
-    pass
+    _saved = {}
+_bad = [k for k, v in _saved.items() if not _valid(k, v)]
+if _bad: log(f"settings.json: wrong type for {', '.join(_bad)}; using defaults for those")
+settings.update({k: v for k, v in _saved.items() if k not in _bad})
 settings["keys"] = {**KEYS, **settings.get("keys", {})}
 
 
 def save_settings():
-    os.makedirs(os.path.dirname(SETTINGS), exist_ok=True); json.dump(settings, open(SETTINGS, "w"), indent=1)
+    os.makedirs(os.path.dirname(SETTINGS), exist_ok=True)
+    with open(SETTINGS + ".tmp", "w") as f: json.dump(settings, f, indent=1)
+    os.replace(SETTINGS + ".tmp", SETTINGS)
 
 
 def make_hotkeys():
@@ -81,7 +109,37 @@ def make_hotkeys():
     except (ValueError, KeyError) as ex:
         log(f"keys in settings.json: {ex}; using defaults"); return [Hotkey(HOTKEY)]
 paused = False                                          # not persisted: a restart always comes back listening
-last_text = ""
+last_text = ""                                          # last dictation as pasted
+last_raw = ""                                           # ... as the model wrote it (re-paste re-renders it per app); "" after a fix
+live_lock = threading.Lock()                            # a session's live text can't land after it lost the pill
+
+
+def copy(text):
+    """Clipboard via stdin (not argv: /proc/*/cmdline); --sensitive keeps it out of Klipper's saved history."""
+    subprocess.run(["wl-copy", "--sensitive"], input=text.encode(), timeout=5)
+
+
+def flat(text):
+    """One line for the pill and history.log: newlines shown as ⏎."""
+    return " ".join(text.replace("\n", " ⏎ ").split())
+
+
+def app_rule(cls):
+    apps = settings.get("apps")
+    return next((r for k, r in (apps.items() if isinstance(apps, dict) else ())
+                 if k and isinstance(r, dict) and k.lower() in cls.lower()), {})
+
+
+def render(raw, cls, verbatim=False, enter=None):
+    """Raw model text -> (text to paste, press enter) for window class `cls`. verbatim: text the user already fixed,
+    so only Enter / space / terminal rules apply. Enter: said "send it" > app rule > `enter` (default: the setting).
+    Terminals: one line, and Enter only from an explicit app rule for that terminal."""
+    rule = app_rule(cls)
+    text, said = (raw, False) if verbatim else textfx.render(raw, rule.get("case", "lower"), settings["fillers"],
+                                                             settings["numbers"], settings.get("commands", True))
+    if cls in TERMINALS:          # a newline or Enter would run the command: only an explicit app rule may send it
+        return " ".join(text.split()), bool(rule.get("enter", False))
+    return text, said or rule.get("enter", settings.get("enter", False) if enter is None else enter)
 
 
 class Overlay:
@@ -104,7 +162,7 @@ class Overlay:
                     threading.Thread(target=self._listen, args=(self.p,), daemon=True).start()
                     self.p.stdin.write(self.settings_line().encode() + b"\n")
                 self.p.stdin.write(cmd.encode() + b"\n"); self.p.stdin.flush()
-            except OSError:
+            except (OSError, ValueError):
                 self.p = None
 
     def settings_line(self):
@@ -205,6 +263,7 @@ class Session:
         self.conns = {}                                       # url -> Conn (kept alive across this dictation's phrases)
         self.media = Media() if settings.get("media", True) else None
         self.loudest, self.clipped, self.samples = -200.0, 0, 0     # mic health: muted? clipping?
+        self.live = True                                      # owns the pill's live text until released
         self.reader = threading.Thread(target=self._read, daemon=True); self.reader.start()
         self.worker = threading.Thread(target=self._work, daemon=True); self.worker.start()
 
@@ -226,6 +285,11 @@ class Session:
             self.backend = FALLBACK; self._conn(FALLBACK).warm()
         while (s := self.q.get()) is not None:
             self.texts.append(self._tx(s[2]))
+            if self.live:
+                shown = flat(textfx.render(join(self.texts), "lower", settings["fillers"], settings["numbers"],
+                                           settings.get("commands", True))[0])
+                with live_lock:
+                    if self.live: overlay("partial " + shown)
 
     def _tx(self, pcm):
         global primary_down_until
@@ -247,13 +311,14 @@ class Session:
         return self.conns[url]
 
     def stop(self):
-        """Key released: flush mic, send the tail, wait for every phrase. Returns final text."""
+        """Key released: flush mic, send the tail, wait for every phrase. Returns the raw joined text (casing,
+        clean-up and commands happen at paste time, per target app)."""
         self.mic.terminate(); self.reader.join(2)
         if (last := self.seg.finish()):
             self.q.put(last)
         self.q.put(None); self.worker.join()
         for c in self.conns.values(): c.close()
-        return textfx.clean(join(self.texts).lower(), fillers=settings["fillers"], numbers=settings["numbers"])
+        return join(self.texts)
 
     def mic_problem(self):
         """'muted' if the mic gave (near) digital silence for 2s+, 'loud' if it clipped a lot, else None."""
@@ -263,10 +328,11 @@ class Session:
 
     def released(self):
         """Recording is over (paste or cancel): music can play again right away, before transcription ends."""
+        with live_lock: self.live = False
         if self.media: self.media.resume(); self.media = None
 
     def cancel(self):
-        self.released()
+        self.released(); overlay("partial ")
         self.mic.terminate(); self.q.put(None)
         threading.Thread(target=lambda: (self.worker.join(), [c.close() for c in self.conns.values()]), daemon=True).start()
 
@@ -279,14 +345,18 @@ class Paster:
         for k in keys: self.ui.write(e.EV_KEY, k, 1); self.ui.syn(); time.sleep(0.008)
         for k in reversed(keys): self.ui.write(e.EV_KEY, k, 0); self.ui.syn(); time.sleep(0.008)
 
-    def paste(self, text):
-        subprocess.run(["wl-copy", "--", text], timeout=5)        # stays on the clipboard as a backup
+    def window(self):
+        """Active window's class, lowercase ("" if unknown)."""
         try:
             wid = subprocess.run(["kdotool", "getactivewindow"], capture_output=True, text=True, timeout=1).stdout.strip()
-            cls = subprocess.run(["kdotool", "getwindowclassname", wid], capture_output=True, text=True,
-                                 timeout=1).stdout.strip().lower()
+            return subprocess.run(["kdotool", "getwindowclassname", wid], capture_output=True, text=True,
+                                  timeout=1).stdout.strip().lower()
         except Exception:
-            cls = ""
+            return ""
+
+    def paste(self, text, cls=None):
+        copy(text)                                                # stays on the clipboard as a backup
+        cls = self.window() if cls is None else cls
         time.sleep(0.05)
         if cls in TERMINALS:
             self._chord(e.KEY_LEFTCTRL, e.KEY_LEFTSHIFT, e.KEY_V)
@@ -325,52 +395,70 @@ def wait_keys_free(held, state, secs=30):
 def paste_worker(jobs, paster, held, state):
     """Finishes dictations in release order and pastes each only when no key is down and no new
     recording is running, so back-to-back dictations can't collide or overwrite each other."""
-    global last_text
+    def put(text, cls, enter):
+        """Paste for window class `cls` (rules from render): Enter after it, else a trailing space unless the app
+        says "space": false, so the next dictation follows on."""
+        space = not (enter or text.endswith("\n")) and app_rule(cls).get("space", True)
+        if text: paster.paste(text + (" " if space else ""), cls)
+        if enter: paster.enter()                               # send it: chat boxes, terminals, search bars
+
     while True:
         sess = jobs.get()
-        if sess == "repaste":
-            if last_text and wait_keys_free(held, state, 5):
-                cls = paster.paste(last_text + " ")
-                log(f"re-pasted last dictation -> {cls or '?'}")
-            continue
-        text = sess.stop()
-        took = time.time() - sess.release_at
-        cls = ""
-        if text:
-            if not wait_keys_free(held, state):
-                subprocess.run(["wl-copy", "--", text], timeout=5)
+        try: paste_job(sess, put, paster, held, state)
+        except Exception as ex:
+            log(f"paste job failed: {ex!r}"); overlay("nope")
+
+
+def paste_job(sess, put, paster, held, state):
+    global last_text, last_raw
+    if sess == "repaste":
+        if last_text and wait_keys_free(held, state, 5):
+            cls = paster.window()     # the target app's rules; Enter only from its rule or a spoken "send it"
+            text, enter = render(last_raw or last_text, cls, verbatim=not last_raw, enter=False)
+            put(text, cls, enter)
+            log(f"re-pasted last dictation -> {cls or '?'}")
+        return
+    raw = sess.stop()
+    took = time.time() - sess.release_at
+    cls, text, enter = "", "", False
+    if raw:
+        if not wait_keys_free(held, state):
+            text = render(raw, "")[0]
+            if text:
+                copy(text)
                 notify("Keys still held: dictation left on the clipboard (Ctrl+V)")
                 overlay("msg copied to clipboard: press ctrl+v")
-            else:
-                if settings.get("enter"):                          # send it: chat boxes, terminals, search bars
-                    cls = paster.paste(text); paster.enter()
-                else:
-                    cls = paster.paste(text + " ")                 # trailing space: next dictation follows on
-            if not last_text:
-                last_text = text; overlay(overlay.settings_line())  # enables "paste last" in the menu
-            last_text = text
-            overlay("last " + " ".join(text.split())); sound("stop")
-            log(f"{len(text)} chars, {sess.release_at - sess.t0:.1f}s audio, ready {took:.2f}s after release -> {cls or '?'}")
-        problem = sess.mic_problem()
-        if problem: log(f"mic {problem}: loudest {sess.loudest:.0f} dBFS, clipped {sess.clipped} samples")
-        if state["sess"] is None and not sess.failed:          # a new recording owns the pill otherwise
-            if problem == "muted" and not text:
-                overlay("msg mic muted? nothing came through")
-            elif problem == "loud":
-                overlay("msg mic too loud: lower input volume")
-            else:
-                overlay(("paused" if paused else "idle") if text else "nope")   # heard nothing: red blip
-        if sess.failed:   # keep the audio so nothing said is lost
-            wav = os.path.join(os.path.dirname(LOG), f"failed-{datetime.datetime.now():%Y%m%d-%H%M%S}.wav")
-            os.makedirs(os.path.dirname(wav), exist_ok=True)
-            open(wav, "wb").write(wav_bytes(sess.seg.pcm))
-            overlay("msg servers unreachable: audio saved")
-            notify("Transcription failed on both servers" + ("; partial text pasted" if text else "") + f". Audio saved: {wav}")
-        os.makedirs(os.path.dirname(LOG), exist_ok=True)
-        if time.time() - trimmed[0] > 86400: trim_history(); trimmed[0] = time.time()
-        with open(LOG, "a") as f:
-            f.write(f"{datetime.datetime.now().isoformat(timespec='seconds')}\t{sess.release_at - sess.t0:.1f}s\t"
-                    f"{took:.2f}s\t{text}\n")
+        else:
+            cls = paster.window()
+            text, enter = render(raw, cls)
+            put(text, cls, enter)
+    if text:
+        if not last_text:
+            last_text = text; overlay(overlay.settings_line())  # enables "paste last" in the menu
+        last_text, last_raw = text, raw
+        overlay("last " + flat(text)); sound("stop")
+        log(f"{len(text)} chars, {sess.release_at - sess.t0:.1f}s audio, ready {took:.2f}s after release -> {cls or '?'}")
+    problem = sess.mic_problem()
+    if problem: log(f"mic {problem}: loudest {sess.loudest:.0f} dBFS, clipped {sess.clipped} samples")
+    if state["sess"] is None and not sess.failed:          # a new recording owns the pill otherwise
+        if problem == "muted" and not text:
+            overlay("msg mic muted? nothing came through")
+        elif problem == "loud":
+            overlay("msg mic too loud: lower input volume")
+        else:
+            overlay(("paused" if paused else "idle") if text or enter else "nope")   # heard nothing: red blip
+    if sess.failed:   # keep the audio so nothing said is lost
+        wav = os.path.join(os.path.dirname(LOG), f"failed-{datetime.datetime.now():%Y%m%d-%H%M%S}.wav")
+        os.makedirs(os.path.dirname(wav), exist_ok=True)
+        open(wav, "wb").write(wav_bytes(sess.seg.pcm)); os.chmod(wav, 0o600)
+        overlay("msg servers unreachable: audio saved")
+        notify("Transcription failed on both servers" + ("; partial text pasted" if text else "") + f". Audio saved: {wav}")
+    os.makedirs(os.path.dirname(LOG), exist_ok=True)
+    if time.time() - trimmed[0] > 86400: trim_history(); trimmed[0] = time.time()
+    with hist_lock, open(LOG, "a") as f:
+        f.write(f"{datetime.datetime.now().isoformat(timespec='seconds')}\t{sess.release_at - sess.t0:.1f}s\t"
+                f"{took:.2f}s\t{flat(text)}\n")
+    overlay("stats " + json.dumps(stats()))
 
 
 LOCK_SILENCE_STOP = 60  # hands-free stops by itself (and pastes) after this many seconds without speech
@@ -428,6 +516,7 @@ class Hotkey:
 
 def main():
     global paused
+    os.umask(0o077)                                                  # history, words, stats: yours only
     paster, sel, devs, held, jobs = Paster(), selectors.DefaultSelector(), {}, set(), queue.Queue()
     state = {"sess": None}
     threading.Thread(target=paste_worker, args=(jobs, paster, held, state), daemon=True).start()
@@ -435,22 +524,29 @@ def main():
     if not os.path.exists(textfx.WORDS_PATH):
         os.makedirs(os.path.dirname(textfx.WORDS_PATH), exist_ok=True)
         open(textfx.WORDS_PATH, "w").write(textfx.template())
+    if "apps" not in _saved or "commands" not in _saved: save_settings()     # show the new keys in settings.json
     trim_history(); make_sounds()
 
     def on_menu(cmd):
-        global paused, last_text
+        global paused, last_text, last_raw
         if cmd in ("pause", "resume"):
             paused = cmd == "pause"
             if state["sess"] is None: overlay("paused" if paused else "idle")
-        elif cmd.split(" ")[0] in ("fillers", "numbers", "media", "sounds", "enter") and " " in cmd:
+        elif cmd.split(" ")[0] in ("fillers", "numbers", "media", "sounds", "enter", "commands") and " " in cmd:
             k, v = cmd.split()
             settings[k] = v in ("keep", "on"); save_settings()
         elif cmd == "repaste":
             jobs.put("repaste"); return
+        elif cmd.startswith("fix "):
+            d = json.loads(cmd[4:]); fix(str(d["old"]), str(d["new"])); return
+        elif cmd == "stats":
+            overlay("stats " + json.dumps(stats())); return
+        elif cmd == "open stats":
+            subprocess.Popen(["xdg-open", stats_page()]); return
         elif cmd.startswith("history ") and cmd.split()[1].isdigit():
             settings["history_days"] = int(cmd.split()[1]); save_settings(); trim_history()
         elif cmd == "clear history":
-            clear_history(); last_text = ""; overlay("last "); overlay("msg history cleared")
+            clear_history(); last_text = last_raw = ""; overlay("last "); overlay("msg history cleared")
         elif cmd == "clear hold2":
             settings["keys"]["hold2"] = ""; save_settings(); state["hks"] = make_hotkeys()
         elif cmd.split(" ")[0] == "capture" and cmd.split(" ")[-1] in KEYS and state["sess"] is None:
@@ -525,7 +621,7 @@ def main():
                             hk.mode = "wait"; continue
                         if paused:
                             hk.mode = "wait"; overlay("paused"); continue
-                        state["sess"] = Session(); overlay("rec"); sound("start")
+                        state["sess"] = Session(); overlay("rec"); overlay("partial "); sound("start")
                     elif act == "lock" and sess:
                         log("hands-free: recording until the hotkey is tapped again"); overlay("lock")
                     elif act == "cancel" and sess:
@@ -538,6 +634,122 @@ def main():
 
 
 trimmed = [time.time()]                                 # last trim (one at startup, then at most daily)
+hist_lock = threading.RLock()                           # history.log: append, trim, clear and fix run on different threads
+
+
+def fix(old, new):
+    """The pill's "fix last dictation": `new` becomes the last text (clipboard, so Ctrl+Meta+V pastes it), replaces
+    `old` in history.log, and each changed 1-3 word span is learned as a word-list rule."""
+    global last_text, last_raw
+    text = re.sub(r"[ \t]*⏎[ \t]*", "\n", new).strip()
+    if not text: return []
+    last_text, last_raw = text, ""
+    copy(text)
+    fix_history(old, text)
+    learned = textfx.add_rules(textfx.learn(old, new))
+    log(f"fixed last dictation; learned {len(learned)} rule(s)")
+    overlay("msg fixed" + (" · learned: " + ", ".join(f"{w} => {r}" for w, r in learned) if learned else ""))
+    overlay("last " + flat(text))
+    return learned
+
+
+def fix_history(old, new):
+    """Replace the text of the most recent history line whose text is `old` (whitespace-insensitive)."""
+    with hist_lock:
+        try: lines = open(LOG, encoding="utf-8").readlines()
+        except FileNotFoundError: return False
+        for i in range(len(lines) - 1, -1, -1):
+            p = lines[i].rstrip("\n").split("\t", 3)
+            if len(p) == 4 and flat(p[3]) == flat(old):
+                lines[i] = "\t".join(p[:3] + [flat(new)]) + "\n"
+                open(LOG + ".tmp", "w", encoding="utf-8").writelines(lines); os.replace(LOG + ".tmp", LOG)
+                return True
+        return False
+
+
+def history_rows():
+    """[(datetime, audio s, ready s, text)] for every dictation in history.log that pasted something."""
+    with hist_lock:
+        try: lines = open(LOG, encoding="utf-8").readlines()
+        except FileNotFoundError: return []
+    rows = []
+    for l in lines:
+        p = l.rstrip("\n").split("\t", 3)
+        try:
+            if len(p) == 4 and p[3].strip():
+                rows.append((datetime.datetime.fromisoformat(p[0]), float(p[1].rstrip("s")), float(p[2].rstrip("s")), p[3]))
+        except ValueError:
+            pass
+    return rows
+
+
+def nwords(text): return len(re.findall(r"\w+(?:'\w+)*", text))
+
+
+TYPING_WPM = 40
+
+
+def stats(rows=None, now=None):
+    """Counts for the pill. "all" = everything still in history (it's trimmed to history_days).
+    Minutes saved = typing time at TYPING_WPM - speaking time - waiting time, never negative.
+    ponytail: re-reads all of history.log each time (30 days is small); keep a running total if it ever lags."""
+    rows, now = history_rows() if rows is None else rows, now or datetime.datetime.now()
+    today = [r for r in rows if r[0].date() == now.date()]
+    week = [r for r in rows if r[0].date() > now.date() - datetime.timedelta(days=7)]
+    words = lambda rs: sum(nwords(r[3]) for r in rs)
+    saved = words(today) / TYPING_WPM - sum(r[1] + r[2] for r in today) / 60
+    return {"words_today": words(today), "words_week": words(week), "words_all": words(rows),
+            "dictations_today": len(today), "minutes_saved_today": round(max(0.0, saved), 1),
+            "history_days": settings.get("history_days", 30)}
+
+
+def stats_page(now=None):
+    """Write ~/.local/share/voxel/stats.html (self-contained, dark) and return its path."""
+    rows, now = history_rows(), now or datetime.datetime.now()
+    st, days = stats(rows, now), [now.date() - datetime.timedelta(days=i) for i in range(29, -1, -1)]
+    per_day = {d: 0 for d in days}
+    for r in rows:
+        if r[0].date() in per_day: per_day[r[0].date()] += nwords(r[3])
+    top = max(per_day.values()) or 1
+    bars = "".join(f'<div class="bar" title="{d:%a %d %b}: {n} words"><i style="height:{n / top * 100:.1f}%"></i>'
+                   f'<span>{d:%d}</span></div>' for d, n in per_day.items())
+    audio, ready = sum(r[1] for r in rows), sum(r[2] for r in rows)
+    wpm = st["words_all"] / (audio / 60) if audio else 0
+    try: rules = [l.split("=>", 1) for l in open(textfx.WORDS_PATH, encoding="utf-8") if "=>" in l and not l.lstrip().startswith("#")]
+    except FileNotFoundError: rules = []
+    texts = "\n".join(r[3] for r in rows)
+    seen = sorted(((len(re.findall(rf"(?i)(?<!\w){re.escape(r.strip())}(?!\w)", texts)), w.strip(), r.strip())
+                   for w, r in rules if r.strip()), reverse=True)
+    fixes = "".join(f"<tr><td>{html.escape(r)}</td><td class=dim>{html.escape(w)}</td><td>{n}</td></tr>"
+                    for n, w, r in seen[:10] if n) or '<tr><td class=dim colspan=3>none yet</td></tr>'
+    hd = st["history_days"]
+    card = lambda v, label: f'<div class="card"><b>{v}</b><span>{label}</span></div>'
+    page = f"""<!doctype html><meta charset="utf-8"><title>voxel stats</title>
+<style>
+body {{ background: #0e0e10; color: #eee; font: 15px/1.4 system-ui, sans-serif; max-width: 860px; margin: 40px auto; padding: 0 16px; }}
+h1 {{ font-weight: 600; font-size: 22px; }} h2 {{ font-size: 15px; color: #aaa; font-weight: 500; margin-top: 36px; }}
+.cards {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }}
+.card {{ background: #1a1a1e; border-radius: 12px; padding: 14px 16px; }}
+.card b {{ display: block; font-size: 26px; font-weight: 600; }} .card span, .dim {{ color: #888; font-size: 13px; }}
+.chart {{ display: flex; align-items: flex-end; gap: 4px; height: 160px; background: #1a1a1e; border-radius: 12px; padding: 14px 14px 24px; }}
+.bar {{ flex: 1; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; position: relative; }}
+.bar i {{ display: block; background: #e5484d; border-radius: 3px 3px 0 0; min-height: 1px; }}
+.bar span {{ position: absolute; bottom: -18px; width: 100%; text-align: center; font-size: 10px; color: #666; }}
+table {{ border-collapse: collapse; width: 100%; }} td {{ padding: 6px 8px; border-bottom: 1px solid #222; }}
+</style>
+<h1>voxel</h1>
+<div class="cards">{card(st["words_today"], "words today")}{card(st["dictations_today"], "dictations today")}
+{card(st["minutes_saved_today"], "minutes saved today")}{card(st["words_week"], "words, last 7 days")}
+{card(st["words_all"], f"words in history ({'all kept' if not hd else f'last {hd} days'})")}
+{card(f"{ready / len(rows):.2f}s" if rows else "–", "average wait after release")}{card(f"{wpm:.0f}", "your speaking wpm")}</div>
+<h2>Words per day, last 30 days</h2><div class="chart">{bars}</div>
+<h2>Word-list fixes seen most in history</h2><table>{fixes}</table>
+<p class="dim">Minutes saved = words ÷ {TYPING_WPM} wpm typing − time spent speaking − waiting. Updated {now:%d %b %H:%M}.</p>
+"""
+    path = os.path.join(os.path.dirname(LOG), "stats.html")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    open(path, "w", encoding="utf-8").write(page); os.chmod(path, 0o600)
+    return path
 
 
 def trim_history(days=None, now=None):
@@ -546,9 +758,10 @@ def trim_history(days=None, now=None):
     if not days: return
     cutoff = (now or datetime.datetime.now()) - datetime.timedelta(days=days)
     try:
-        lines = open(LOG).readlines()
-        keep = [l for l in lines if not _older(l, cutoff)]
-        if len(keep) < len(lines): open(LOG, "w").writelines(keep)
+        with hist_lock:
+            lines = open(LOG).readlines()
+            keep = [l for l in lines if not _older(l, cutoff)]
+            if len(keep) < len(lines): open(LOG, "w").writelines(keep)
     except FileNotFoundError:
         pass
     for f in glob.glob(os.path.join(os.path.dirname(LOG), "failed-*.wav")):
@@ -561,7 +774,7 @@ def _older(line, cutoff):
 
 
 def clear_history():
-    open(LOG, "w").close()
+    with hist_lock: open(LOG, "w").close()
     for f in glob.glob(os.path.join(os.path.dirname(LOG), "failed-*.wav")): os.remove(f)
 
 

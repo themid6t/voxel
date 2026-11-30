@@ -1,5 +1,5 @@
 """Shared pieces: streaming pause segmenter (Silero VAD) and the transcription client."""
-import io, json, os, threading, time, uuid, wave, http.client, urllib.parse
+import io, json, os, re, threading, time, uuid, wave, http.client, urllib.parse
 import numpy as np
 import onnxruntime as ort
 
@@ -92,6 +92,15 @@ def wav_bytes(pcm):
     return b.getvalue()
 
 
+_BAD = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff]")   # control/escape chars, lone surrogates
+
+
+def safe_text(t):
+    """The server's reply is untrusted: it gets pasted. Strip control and escape characters (so no newlines, carriage
+    returns or terminal escapes can come from it), cap the length, never fail on a non-string."""
+    return " ".join(_BAD.sub(" ", t if isinstance(t, str) else "")[:20000].split())
+
+
 class Conn:
     """Keep-alive HTTP connection to one OpenAI-compatible server, reused for every phrase of a dictation.
     warm() connects ahead of the first phrase. A reused socket the server already closed (uvicorn drops idle
@@ -134,11 +143,11 @@ class Conn:
                     if self.c is None: self.c = self._open()
                     self.c.sock.settimeout(timeout)
                     self.c.request("POST", self.u.path, body, {"Content-Type": f"multipart/form-data; boundary={bnd}"})
-                    r = self.c.getresponse(); data = r.read()
+                    r = self.c.getresponse(); data = r.read(1_000_000)
                     if r.status != 200:
                         raise RuntimeError(f"HTTP {r.status}: {data[:200]!r}")
                     if r.will_close: self.c.close(); self.c = None
-                    return json.loads(data).get("text", "").strip()
+                    return safe_text(json.loads(data).get("text", ""))
                 except (http.client.RemoteDisconnected, ConnectionResetError, BrokenPipeError,
                         http.client.CannotSendRequest, http.client.ResponseNotReady) as ex:
                     if self.c: self.c.close()

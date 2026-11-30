@@ -46,18 +46,46 @@ KDE binds Ctrl+Meta+Esc to "Kill Window"; move that shortcut (we use Ctrl+Meta+S
 - **Times:** "at 430" becomes "at 4:30", and "1015 am" becomes "10:15 am". This only happens after at/by/around/until/before/after,
   or before am/pm/o'clock, so "room 430" and "430 rupees" are left alone. Menu → *Format times* turns it off.
 
+## Voice commands
+Say them as their own phrase, with a pause before and after, so normal sentences never trigger them. Menu → *Voice commands* turns them off.
+- **"new line"** / **"new paragraph"**: a line break or a blank line.
+- **"send it"** or **"press enter"** at the end: pastes, then presses Enter.
+- **"scratch that"**: deletes the phrase before it.
+
+## Per-app rules
+`"apps"` in `~/.config/voxel/settings.json`, matched against the window's class (first match wins):
+```json
+"apps": {"slack": {"enter": true}, "discord": {"enter": true}, "thunderbird": {"case": "sentence"}}
+```
+- `enter`: press Enter after pasting in that app.
+- `case`: `lower` (default), `sentence` (capital after . ? !) or `as-is` (the model's own casing).
+- `space`: add the trailing space (default true).
+
+**Terminals are special:** text is always one line there, and voxel only presses Enter if that terminal has its own
+`"enter": true` rule. Neither the global setting nor "send it" can run a command in your shell.
+
+## Fix and learn
+Right-click → *Fix last dictation…* (or double-click the hover note) opens a small editor with the last text.
+- **Saving:** puts the corrected text on the clipboard (Ctrl+Meta+V pastes it) and corrects the history.
+- **Learning:** adds each changed word or short phrase to your word list as `wrong => right`, so the same mistake is fixed from then on.
+
+## Stats
+The menu's first line shows today's words and time saved compared with typing at 40 wpm.
+*Open stats…* opens a page with the last 30 days: words per day, speaking speed, average wait and the most-used word-list fixes.
+
 ## How it behaves
 - **Cuts happen only at pauses.** Speak 60s without a gap and it is sent as one piece. That is slower, but no words get cut mid-way.
 - **Silence is never sent.** Trailing silence is dropped, and taps shorter than 0.3s are ignored.
 - **Other shortcuts still work.** Pressing another key within 1s of starting (e.g. Ctrl+Meta+arrow) cancels the recording,
   so that shortcut goes through.
-- **Pasting:** Ctrl+Shift+V in terminals, Ctrl+V elsewhere. Menu → *Press Enter after pasting* sends it too
+- **Pasting:** Ctrl+Shift+V in terminals, Ctrl+V elsewhere. Copies are marked sensitive, so they stay out of KDE's clipboard history. Menu → *Press Enter after pasting* sends it too
   (handy for chat boxes and terminals; off by default).
   - The text stays on the clipboard, so you can paste it again by hand.
   - Back-to-back dictations paste in order, each followed by a space.
 - **Two servers:** a primary and an optional fallback.
   - A dead server is detected within 3s, and the fallback is then preferred for 60s.
   - If both fail, you get a notification and the audio is saved to `~/.local/share/voxel/failed-*.wav`.
+- **Privacy:** history, settings and word list are readable only by you; server replies are stripped of control characters before pasting.
 - **History:** every dictation (text only, no audio) is logged to `~/.local/share/voxel/history.log` and kept for
   30 days. Menu → *History* opens it, changes how long it's kept (1 day, 7 days, 30 days, forever) or clears it.
 - **Connection:** opened the moment you press the keys, and reused for every phrase of that dictation.
@@ -79,8 +107,9 @@ A small pill on the right edge of the screen, halfway down and standing vertical
 
   ![all 21 styles, recording](docs/styles.png)
 - **Size:** Small, Medium or Large, for every style. **Accent:** red, amber, white, blue or green for the recording colour.
-- **Fade when idle** (on): the idle pill fades to 25% after 4s and comes back when you hover it.
+- **Idle visibility:** Full, Soft (60%, default), Faint or Ghost; it fades after 4s and comes back when you hover it.
   **Hide when idle** (off): nothing shows until you dictate; move the mouse to the pill's spot on the edge to reveal it.
+- **Live text:** while you talk, a small bubble beside the pill shows the words transcribed so far (menu → *Show live text*).
 - **Hover** the pill to see your last dictation.
 - **Hides** while the active window is full-screen (video, presentations).
 - **Right-click menu:** pause dictation (amber; pausing always ends when voxel restarts), filler words, times,
@@ -136,6 +165,7 @@ Live log: `journalctl --user -u voxel -f`
   - `test_session.py`: plays a file as the mic.
   - `test_paste.py`: checks pasting into konsole and kate.
   - `test_e2e.py`: drives the live service through a virtual mic and keyboard (`E2E_LOCK=1` for hands-free).
+  - `test_features.py`: per-app rules, terminal safety, live text, fix/learn, stats, settings validation.
   - `test_keys.py`: every hotkey case (hold, tap, lock, Ctrl+Meta+V, Esc, other shortcuts, custom and second keys).
 - `docs/make_preview.py`: renders the README images from the real overlay code.
 
