@@ -9,11 +9,29 @@ from PyQt6.QtGui import QColor, QPainterPath, QPen, QLinearGradient, QRadialGrad
 class Frame:
     """What a style needs to draw one frame. t is in milliseconds. st holds per-style animation memory."""
     __slots__ = ("r", "vert", "side", "state", "t", "a", "lv", "grown", "L", "T", "red", "amb", "bars", "peaks",
-                 "hist", "st", "edge_gap", "clock")
+                 "hist", "st", "edge_gap", "clock", "accent")
 
 
 def col(r, g, b, a):
     return QColor(int(r), int(g), int(b), int(255 * max(0.0, min(1.0, a))))
+
+
+# Recording accent: the dot/core colour. Every recording colour in the styles is written for Red and goes
+# through tint(), which turns its hue/saturation by as much as the chosen accent differs from Red.
+# 'nope' red and 'paused' amber are not accents and stay as they are.
+ACCENTS = {"Red": (255, 70, 70), "Amber": (255, 165, 50), "White": (240, 240, 240), "Blue": (80, 150, 255),
+           "Green": (70, 220, 120)}
+RED = ACCENTS["Red"]
+
+
+def tint(f, r, g, b):
+    if f.accent == RED: return r, g, b                                  # exactly the original look
+    h, s, v, _ = QColor(int(r), int(g), int(b)).getHsvF(); ah, asat, _, _ = QColor(*f.accent).getHsvF()
+    c = QColor.fromHsvF((h + max(ah, 0.0)) % 1, min(1.0, s * asat / (185 / 255)), v)   # red: hue 0, sat 185/255
+    return c.red(), c.green(), c.blue()
+
+
+def acc(f, r, g, b, a): return col(*tint(f, r, g, b), a)
 
 
 def rounded(x, y, w, h, r):
@@ -58,7 +76,7 @@ def to_local(p, f):
 def live(f): return f.state in ("rec", "lock")
 def breathe(f): return 0.6 + 0.4 * math.sin(f.t * 0.003) if f.state == "lock" else 1.0
 def dot_glow(f): return 0.45 + 0.55 * (0.5 + 0.5 * math.sin(f.t * 0.003)) if f.state == "lock" else 1.0
-def warm(x): return (255, 80 + 100 * x, 60 - 10 * x)          # x: 0 red .. 1 amber
+def warm(f, x): return tint(f, 255, 80 + 100 * x, 60 - 10 * x)          # x: 0 red .. 1 amber (for Red)
 
 
 def circle(p, cx, cy, rad, c):
@@ -73,7 +91,7 @@ def bars_and_dot(p, f, dot=True, color=None, extra=0):
     bars_w = n * BW + (n - 1) * GAP
     start = -(DOT + DG + bars_w + extra) / 2
     if dot:
-        circle(p, start + DOT / 2, 0, DOT / 2, col(255, 70, 70, f.a * dot_glow(f)))
+        circle(p, start + DOT / 2, 0, DOT / 2, acc(f, 255, 70, 70, f.a * dot_glow(f)))
         x0 = start + DOT + DG
     else:
         x0 = start + (DOT + DG) / 2
@@ -113,17 +131,17 @@ def d_frosted(p, f):
 
 
 def ember_bar_color(f):
-    return lambda i, k: col(255, 90 + 9 * i, 70 - i, f.a * (0.5 + 0.5 * min(1.0, k * 4)))
+    return lambda i, k: acc(f, 255, 90 + 9 * i, 70 - i, f.a * (0.5 + 0.5 * min(1.0, k * 4)))
 
 
 def d_ember(p, f):
     path = pill_path(f)
-    if live(f): glow(p, path, col(255, 80, 60, 0.9), (4 + 18 * f.lv) * breathe(f))
-    capsule(p, f, stroke=col(255, 90, 70, 0.35 + 0.6 * f.lv) if live(f) else None)
+    if live(f): glow(p, path, acc(f, 255, 80, 60, 0.9), (4 + 18 * f.lv) * breathe(f))
+    capsule(p, f, stroke=acc(f, 255, 90, 70, 0.35 + 0.6 * f.lv) if live(f) else None)
     if f.a <= 0: return
     to_local(p, f)
     if live(f): bars_and_dot(p, f, dot=False, color=ember_bar_color(f))
-    elif f.state == "busy": busy_dots(p, f, (255, 170, 90))
+    elif f.state == "busy": busy_dots(p, f, tint(f, 255, 170, 90))
 
 
 def d_halo(p, f):
@@ -134,9 +152,9 @@ def d_halo(p, f):
     ring = QRectF(c.x() - (R - 6), c.y() - (R - 6), 2 * (R - 6), 2 * (R - 6))
     if live(f):
         p.setPen(QPen(col(255, 255, 255, f.a * 0.35), 1.5)); p.drawEllipse(ring); p.setPen(Qt.PenStyle.NoPen)
-        circle(p, c.x(), c.y(), 3.5 + 8 * f.lv, col(255, 70, 70, f.a))
+        circle(p, c.x(), c.y(), 3.5 + 8 * f.lv, acc(f, 255, 70, 70, f.a))
         if f.state == "lock":
-            p.setPen(QPen(col(255, 70, 70, f.a * 0.8), 2)); p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(acc(f, 255, 70, 70, f.a * 0.8), 2)); p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawArc(ring, 90 * 16, -int(360 * 16 * ((f.t * 0.0004) % 1)))
     elif f.state == "busy":
         pen = QPen(col(255, 255, 255, f.a), 2); pen.setCapStyle(Qt.PenCapStyle.RoundCap); p.setPen(pen)
@@ -150,7 +168,7 @@ def d_scope(p, f):
     to_local(p, f)
     L, T = f.L, f.T; x0, x1, amp = -L / 2 + 22, L / 2 - 12, (T - 10) / 2
     if live(f):
-        circle(p, -L / 2 + 13, 0, 2.5, col(255, 70, 70, f.a * dot_glow(f)))
+        circle(p, -L / 2 + 13, 0, 2.5, acc(f, 255, 70, 70, f.a * dot_glow(f)))
         path = QPainterPath(); n = 60
         for i in range(n + 1):
             q = i / n; x = x0 + (x1 - x0) * q; env = math.sin(math.pi * q); lvl = f.hist[int(q * (len(f.hist) - 1))]
@@ -170,7 +188,7 @@ def d_led(p, f):
     if f.a <= 0: return
     to_local(p, f)
     cols, rows, step = 11, 5, 5.6; x0 = -(cols - 1) * step / 2 + 4
-    if live(f): circle(p, x0 - 11, 0, 2.5, col(255, 70, 70, f.a * dot_glow(f)))
+    if live(f): circle(p, x0 - 11, 0, 2.5, acc(f, 255, 70, 70, f.a * dot_glow(f)))
     for c in range(cols):
         v = (0.5 if abs(c - ((f.t * 0.012) % (cols + 4) - 2)) < 1 else 0) if f.state == "busy" else min(1.0, f.bars[c] * 1.6)
         lit = round(v * rows); peak = min(rows, round(min(1.0, f.peaks[c] * 1.6) * rows))
@@ -178,7 +196,7 @@ def d_led(p, f):
             on = abs(r - (rows - 1) / 2) < lit / 2 + 0.01
             top = r in (0, rows - 1) and peak >= rows and on
             circle(p, x0 + c * step, (r - (rows - 1) / 2) * step, 1.5,
-                   col(255, 70, 70, f.a) if top else col(255, 255, 255, f.a * (0.95 if on else 0.12)))
+                   acc(f, 255, 70, 70, f.a) if top else col(255, 255, 255, f.a * (0.95 if on else 0.12)))
 
 
 def d_timer(p, f):
@@ -255,7 +273,7 @@ def d_liquid(p, f):
         while y <= hh / 2:
             path.lineTo(x0 + length + 3 * math.sin(y * 0.5 + f.t * 0.012) * min(1.0, f.lv * 2), y); y += 2
         path.lineTo(x0, hh / 2); path.closeSubpath()
-        g = QLinearGradient(x0, 0, x0 + L, 0); g.setColorAt(0, col(255, 70, 70, f.a)); g.setColorAt(1, col(255, 140, 110, f.a))
+        g = QLinearGradient(x0, 0, x0 + L, 0); g.setColorAt(0, acc(f, 255, 70, 70, f.a)); g.setColorAt(1, acc(f, 255, 140, 110, f.a))
         p.fillPath(path, g); p.restore()
         if f.state == "lock": circle(p, L / 2 - 10, 0, 2, col(255, 255, 255, f.a * (0.4 + 0.6 * (0.5 + 0.5 * math.sin(f.t * 0.003)))))
     elif f.state == "busy":
@@ -275,7 +293,7 @@ def d_split(p, f):
     for path in (cell, body): p.fillPath(path, fill); p.setPen(stroke); p.drawPath(path)
     p.setPen(Qt.PenStyle.NoPen); p.translate((T + gap) / 2, 0)
     if f.state == "busy": busy_dots(p, f); return
-    p.translate(-(T + gap) / 2, 0); circle(p, -L / 2 + T / 2, 0, 4, col(255, 70, 70, f.a * dot_glow(f))); p.translate((T + gap) / 2, 0)
+    p.translate(-(T + gap) / 2, 0); circle(p, -L / 2 + T / 2, 0, 4, acc(f, 255, 70, 70, f.a * dot_glow(f))); p.translate((T + gap) / 2, 0)
     bars_and_dot(p, f, dot=False)
 
 
@@ -284,28 +302,28 @@ def warm_bars(p, f, n, bw, gap):
     total = n * bw + (n - 1) * gap; x0, max_h = -total / 2, f.T - 8
     for i in range(n):
         k = min(1.0, sample(f, i, n) * 1.6); h = bw + k * (max_h - bw)
-        p.setBrush(col(*warm(1 - k), f.a * (0.55 + 0.45 * min(1.0, k * 4))))
+        p.setBrush(col(*warm(f, 1 - k), f.a * (0.55 + 0.45 * min(1.0, k * 4))))
         p.drawRoundedRect(QRectF(x0 + i * (bw + gap), -h / 2, bw, h), bw / 2, bw / 2)
 
 
 def ember_shell(p, f, radius=None):
     path = pill_path(f, radius)
-    if live(f): glow(p, path, col(255, 80, 60, 0.9), (3 + 14 * f.lv) * breathe(f))
+    if live(f): glow(p, path, acc(f, 255, 80, 60, 0.9), (3 + 14 * f.lv) * breathe(f))
     p.fillPath(path, base_fill(f, 0.6 + 0.32 * f.grown))
-    p.setPen(QPen(col(255, 90, 70, (0.35 + 0.6 * f.lv) * breathe(f)) if live(f) else edge(f, 0.22 - 0.1 * f.grown), 1))
+    p.setPen(QPen(acc(f, 255, 90, 70, (0.35 + 0.6 * f.lv) * breathe(f)) if live(f) else edge(f, 0.22 - 0.1 * f.grown), 1))
     p.drawPath(path); p.setPen(Qt.PenStyle.NoPen)
 
 
 def led_grid(p, f, cols, rows, step, rad, palette="white", red_dot=False):
     x0 = -(cols - 1) * step / 2 + (3 if red_dot else 0)
-    if red_dot and live(f): circle(p, x0 - 8, 0, 2, col(255, 70, 70, f.a * breathe(f)))
+    if red_dot and live(f): circle(p, x0 - 8, 0, 2, acc(f, 255, 70, 70, f.a * breathe(f)))
     for c in range(cols):
         v = (0.6 if abs(c - ((f.t * 0.012) % (cols + 4) - 2)) < 1 else 0) if f.state == "busy" else min(1.0, sample(f, c, cols) * 1.7)
         lit = v * rows
         for r in range(rows):
             off = abs(r - (rows - 1) / 2); on = off < lit / 2 + 0.01
             q = off / ((rows - 1) / 2 or 1) if rows > 1 else 0
-            c_ = col(255, 255, 255, f.a * 0.1) if not on else col(*warm(1 - q), f.a) if palette == "ember" \
+            c_ = col(255, 255, 255, f.a * 0.1) if not on else col(*warm(f, 1 - q), f.a) if palette == "ember" \
                 else col(255, 255, 255, f.a * 0.95)
             circle(p, x0 + c * step, (r - (rows - 1) / 2) * step, rad, c_)
 
@@ -315,7 +333,7 @@ def d_ember_slim(p, f):
     if f.a <= 0: return
     to_local(p, f)
     if live(f): warm_bars(p, f, 7, 2.5, 3)
-    elif f.state == "busy": busy_dots(p, f, (255, 170, 90), 0.6)
+    elif f.state == "busy": busy_dots(p, f, tint(f, 255, 170, 90), 0.6)
 
 
 def d_ember_tile(p, f):
@@ -323,7 +341,7 @@ def d_ember_tile(p, f):
     if f.a <= 0: return
     to_local(p, f)
     if live(f): warm_bars(p, f, 5, 3, 3)
-    elif f.state == "busy": busy_dots(p, f, (255, 170, 90), 0.5)
+    elif f.state == "busy": busy_dots(p, f, tint(f, 255, 170, 90), 0.5)
 
 
 def d_ember_dot(p, f):
@@ -332,7 +350,7 @@ def d_ember_dot(p, f):
     to_local(p, f)
     if live(f): warm_bars(p, f, 3, 2.5, 2.5)
     elif f.state == "busy":
-        R = f.T / 2 - 4; pen = QPen(col(255, 170, 90, f.a), 1.8); pen.setCapStyle(Qt.PenCapStyle.RoundCap); p.setPen(pen)
+        R = f.T / 2 - 4; pen = QPen(acc(f, 255, 170, 90, f.a), 1.8); pen.setCapStyle(Qt.PenCapStyle.RoundCap); p.setPen(pen)
         p.setBrush(Qt.BrushStyle.NoBrush); p.drawArc(QRectF(-R, -R, 2 * R, 2 * R), -int(math.degrees(f.t * 0.007) * 16) % 5760, -int(115 * 16))
         p.setPen(Qt.PenStyle.NoPen)
 
@@ -341,13 +359,13 @@ def d_ember_line(p, f):
     path, r = pill_path(f), f.r
     lin = (lambda: QLinearGradient(0, r.top(), 0, r.bottom())) if f.vert else (lambda: QLinearGradient(r.left(), 0, r.right(), 0))
     if live(f):
-        glow(p, path, col(255, 80, 60, 0.95), (6 + 16 * f.lv) * breathe(f))
+        glow(p, path, acc(f, 255, 80, 60, 0.95), (6 + 16 * f.lv) * breathe(f))
         g = lin(); a = 0.55 + 0.45 * f.lv
-        g.setColorAt(0, col(255, 70, 60, a)); g.setColorAt(0.5, col(255, 170, 90, 0.6 + 0.4 * f.lv)); g.setColorAt(1, col(255, 70, 60, a))
+        g.setColorAt(0, acc(f, 255, 70, 60, a)); g.setColorAt(0.5, acc(f, 255, 170, 90, 0.6 + 0.4 * f.lv)); g.setColorAt(1, acc(f, 255, 70, 60, a))
         p.fillPath(path, g)
     elif f.state == "busy":
-        q = (f.t * 0.0015) % 1; g = lin(); dim = col(255, 170, 90, 0.25)
-        g.setColorAt(0, dim); g.setColorAt(max(0.0, q - 0.15), dim); g.setColorAt(q, col(255, 190, 120, 1))
+        q = (f.t * 0.0015) % 1; g = lin(); dim = acc(f, 255, 170, 90, 0.25)
+        g.setColorAt(0, dim); g.setColorAt(max(0.0, q - 0.15), dim); g.setColorAt(q, acc(f, 255, 190, 120, 1))
         g.setColorAt(min(1.0, q + 0.15), dim); g.setColorAt(1, dim); p.fillPath(path, g)
     elif f.amb > 0.05:
         p.fillPath(path, col(255, 176, 60, 0.4 + 0.6 * f.amb))
@@ -370,7 +388,7 @@ def d_led_row(p, f):
     for i in range(n):
         off = abs(i - mid) / mid
         on = abs(i - ((f.t * 0.012) % (n + 4) - 2)) < 0.8 if f.state == "busy" else off <= f.st["row"] + 0.02
-        rgb = (255, 70, 70) if off > 0.8 else (255, 170, 90) if off > 0.5 else (255, 255, 255)
+        rgb = tint(f, 255, 70, 70) if off > 0.8 else tint(f, 255, 170, 90) if off > 0.5 else (255, 255, 255)
         circle(p, (i - mid) * step, 0, 1.3, col(*rgb, f.a) if on else col(255, 255, 255, f.a * 0.12))
 
 
@@ -386,7 +404,7 @@ def d_led_square(p, f):
         for r in range(n):
             on = (n - 1 - r) < lit; top = on and r == n - lit and lit >= 4
             circle(p, (c - 2) * step, (r - 2) * step, 1.3,
-                   col(255, 255, 255, f.a * 0.1) if not on else col(255, 70, 70, f.a) if top else col(255, 255, 255, f.a * 0.95))
+                   col(255, 255, 255, f.a * 0.1) if not on else acc(f, 255, 70, 70, f.a) if top else col(255, 255, 255, f.a * 0.95))
 
 
 def d_led_ember(p, f):
