@@ -74,8 +74,14 @@ rows = [(now, 6.0, 0.5, "word " * 200)]                           # 200 words in
 assert voxel.stats(rows, now)["minutes_saved_today"] == 4.9
 json.dumps(st)
 page = open(voxel.stats_page(now)).read()
-assert page.startswith("<!doctype html>") and "http" not in page and "src=" not in page and page.count('class="bar"') == 30
-assert "kubectl" in page and "words in history (last 30 days)" in page
+import json as _j, re as _re
+assert page.startswith("<!doctype html>") and "http" not in page and "src=" not in page and "__DATA__" not in page
+blob = _j.loads(_re.search(r'<script type="application/json" id="data">(.*?)</script>', page, _re.S).group(1))
+assert blob["rows"] and blob["history_days"] == 30 and any("kubectl" in f[1] for f in blob["fixes"])
+with open(voxel.LOG, "a") as f: f.write("2026-12-01T09:00:00\t1.0s\t0.5s\tkitty\ttry </script><b>x</b>\n")
+page = open(voxel.stats_page(now)).read()
+assert page.count("</script>") == 2 and "<\\/script>" in page                           # dictated text can't break out
+assert ["kitty", "try </script><b>x</b>"] in [r[3:5] for r in _j.loads(_re.search(r'id="data">(.*?)</script>', page, _re.S).group(1))["rows"]]
 
 # paste_worker end to end with a fake paster: per-app paste, Enter, space, re-paste
 class Paster:

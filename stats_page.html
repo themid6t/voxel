@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>voxel · stats</title>
+<!-- Template for voxel's stats page: voxel.py's stats_page() replaces the DATA line below and writes the result to
+     ~/.local/share/voxel/stats.html (private, 0600). Everything renders locally; no network, no libraries. -->
+<style>
+:root { --bg: #0b0b0d; --panel: #141417; --line: #232328; --text: #ececf0; --dim: #8b8b96; --faint: #55555e;
+        --accent: #ff4646; --r: 14px; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 Inter, "Segoe UI", system-ui, sans-serif;
+       -webkit-font-smoothing: antialiased; }
+main { max-width: 1080px; margin: 0 auto; padding: 36px 24px 64px; }
+header { display: flex; align-items: center; gap: 14px; margin-bottom: 28px; }
+.logo { display: flex; align-items: center; gap: 10px; font-weight: 650; font-size: 20px; letter-spacing: -.01em; }
+.pill { width: 34px; height: 12px; border-radius: 6px; background: #000; border: 1px solid #333; position: relative; }
+.pill::after { content: ""; position: absolute; left: 5px; top: 3px; width: 4px; height: 4px; border-radius: 2px;
+               background: var(--accent); box-shadow: 0 0 6px var(--accent); }
+.tabs { margin-left: auto; display: flex; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 3px; }
+.tabs button { all: unset; cursor: pointer; padding: 5px 12px; border-radius: 7px; color: var(--dim); font-size: 13px; }
+.tabs button.on { background: #24242a; color: var(--text); }
+.grid { display: grid; grid-template-columns: repeat(12, 1fr); gap: 14px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: 18px 20px; min-width: 0; }
+.card h2 { margin: 0 0 14px; font-size: 12px; font-weight: 550; letter-spacing: .06em; text-transform: uppercase; color: var(--dim); }
+.s3 { grid-column: span 3; } .s4 { grid-column: span 4; } .s5 { grid-column: span 5; } .s6 { grid-column: span 6; }
+.s7 { grid-column: span 7; } .s8 { grid-column: span 8; } .s12 { grid-column: span 12; }
+@media (max-width: 820px) { .s3, .s4, .s5, .s6, .s7, .s8 { grid-column: span 12; } }
+.big { font-size: 34px; font-weight: 650; letter-spacing: -.02em; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.big small { font-size: 15px; font-weight: 500; color: var(--dim); margin-left: 3px; }
+.sub { color: var(--dim); font-size: 12.5px; margin-top: 6px; }
+.hero { background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 16%, var(--panel)), var(--panel) 60%); }
+.hero .big { font-size: 44px; }
+.card.chart { display: flex; flex-direction: column; }
+.bars { display: flex; align-items: flex-end; gap: 3px; flex: 1; min-height: 150px; }
+.bars div { flex: 1; min-width: 2px; background: color-mix(in srgb, var(--accent) 85%, transparent); border-radius: 3px 3px 1px 1px;
+            min-height: 2px; transition: opacity .15s; }
+.bars div.zero { background: var(--line); }
+.bars div:hover { opacity: .7; }
+.axis { display: flex; justify-content: space-between; color: var(--faint); font-size: 11px; margin-top: 6px; }
+.heat { display: grid; grid-template-columns: 30px repeat(24, 1fr); gap: 3px; font-size: 10.5px; color: var(--faint); }
+.heat i { aspect-ratio: 1; border-radius: 3px; background: var(--line); }
+.heat span { display: flex; align-items: center; }
+.rows { display: flex; flex-direction: column; gap: 10px; }
+.row { display: grid; grid-template-columns: 110px 1fr 54px; align-items: center; gap: 10px; font-size: 13px; }
+.row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row .track { height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; }
+.row .track b { display: block; height: 100%; background: var(--accent); border-radius: 4px; }
+.row .n { text-align: right; color: var(--dim); font-variant-numeric: tabular-nums; }
+.kv { display: grid; grid-template-columns: 1fr auto; gap: 8px 12px; font-size: 13px; }
+.kv span:nth-child(odd) { color: var(--dim); } .kv span:nth-child(even) { text-align: right; font-variant-numeric: tabular-nums; }
+.hist { display: flex; align-items: flex-end; gap: 2px; height: 70px; margin: 4px 0 14px; }
+.hist div { flex: 1; background: color-mix(in srgb, var(--accent) 60%, var(--line)); border-radius: 2px 2px 0 0; min-height: 1px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chips span { padding: 4px 10px; border-radius: 999px; background: #1d1d22; border: 1px solid var(--line); font-size: 12.5px; }
+.chips span b { color: var(--dim); font-weight: 500; margin-left: 5px; font-size: 11.5px; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+td { padding: 7px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+td.arrow { color: var(--faint); padding: 7px 10px; width: 1%; }
+.empty { color: var(--faint); font-size: 13px; }
+input { all: unset; box-sizing: border-box; width: 100%; padding: 9px 12px; border-radius: 9px; background: #0f0f12; border: 1px solid var(--line);
+        font-size: 13px; margin-bottom: 10px; }
+input:focus { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)); }
+.list { max-height: 420px; overflow: auto; }
+.item { display: grid; grid-template-columns: 92px 1fr; gap: 12px; padding: 9px 2px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.item .when { color: var(--faint); font-size: 12px; font-variant-numeric: tabular-nums; }
+.item .app { color: var(--dim); font-size: 11.5px; display: block; }
+mark { background: color-mix(in srgb, var(--accent) 35%, transparent); color: inherit; border-radius: 2px; }
+#tip { position: fixed; pointer-events: none; background: #000; border: 1px solid #333; border-radius: 8px; padding: 6px 9px;
+       font-size: 12px; opacity: 0; transition: opacity .1s; white-space: nowrap; z-index: 9; }
+footer { color: var(--faint); font-size: 12px; margin-top: 22px; }
+</style></head>
+<body><main>
+<header>
+  <div class="logo"><div class="pill"></div>voxel</div>
+  <div class="tabs" id="tabs"><button data-d="1">Today</button><button data-d="7">7 days</button><button data-d="30">30 days</button><button data-d="0">All</button></div>
+</header>
+<div class="grid">
+  <div class="card s6 hero"><h2>Time saved</h2><div class="big" id="saved"></div><div class="sub" id="savedSub"></div></div>
+  <div class="card s3"><h2>Words</h2><div class="big" id="words"></div><div class="sub" id="wordsSub"></div></div>
+  <div class="card s3"><h2>Streak</h2><div class="big" id="streak"></div><div class="sub" id="streakSub"></div></div>
+
+  <div class="card s8 chart"><h2 id="dailyTitle">Words per day</h2><div class="bars" id="daily"></div><div class="axis" id="dailyAxis"></div></div>
+  <div class="card s4"><h2>Speed</h2>
+    <div class="big" id="median"></div><div class="sub">typical wait after you let go</div>
+    <div class="hist" id="waitHist"></div>
+    <div class="kv" id="speed"></div></div>
+
+  <div class="card s7"><h2>When you dictate</h2><div class="heat" id="heat"></div></div>
+  <div class="card s5"><h2>Where you dictate</h2><div class="rows" id="apps"></div></div>
+
+  <div class="card s6"><h2>Your words</h2><div class="chips" id="top"></div></div>
+  <div class="card s6"><h2>Word-list fixes</h2><table id="fixes"></table></div>
+
+  <div class="card s12"><h2>Dictations</h2><input id="q" placeholder="Search what you said…" autocomplete="off"><div class="list" id="list"></div></div>
+</div>
+<footer id="foot"></footer>
+</main>
+<div id="tip"></div>
+<script type="application/json" id="data">__DATA__</script>
+<script>
+const D = JSON.parse(document.getElementById("data").textContent);
+document.documentElement.style.setProperty("--accent", D.accent);
+const $ = id => document.getElementById(id), DAY = 864e5;
+const rows = D.rows.map(r => ({t: new Date(r[0]), audio: r[1], wait: r[2], app: r[3], text: r[4], words: r[5]}));
+const now = new Date(D.now), today0 = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+const fmt = n => n.toLocaleString(), el = (tag, cls, txt) => { const e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e; };
+const dur = min => min >= 60 ? `${Math.floor(min / 60)}<small>h</small> ${Math.round(min % 60)}<small>m</small>` : `${min.toFixed(min < 10 ? 1 : 0)}<small>min</small>`;
+const pct = (a, p) => { if (!a.length) return 0; const s = [...a].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(p * s.length))]; };
+const STOP = new Set("i me my we our you your he she it its they them their a an the and or but if so of to in on at by for with from as is am are was were be been being do does did have has had not no yes this that these those there here what which who whom how when where why can could would should will just also about into than then too very like okay ok um uh er hmm yeah all any some more most out up down over only own same such get got let lets it's i'm don't that's".split(" "));
+const tip = $("tip");
+function hover(node, text) {
+  node.onmousemove = e => { tip.textContent = text; tip.style.opacity = 1; tip.style.left = Math.min(innerWidth - tip.offsetWidth - 8, e.clientX + 12) + "px"; tip.style.top = (e.clientY - 34) + "px"; };
+  node.onmouseleave = () => tip.style.opacity = 0;
+}
+
+function render(days) {
+  const from = days ? new Date(today0 - (days - 1) * DAY) : (rows.length ? new Date(Math.min(...rows.map(r => r.t))) : today0);
+  const R = rows.filter(r => r.t >= from), words = R.reduce((s, r) => s + r.words, 0);
+  const speak = R.reduce((s, r) => s + r.audio + r.wait, 0) / 60, typing = words / D.typing_wpm;
+  const label = days === 1 ? "today" : days ? `in the last ${days} days` : "in history";
+
+  $("saved").innerHTML = dur(Math.max(0, typing - speak));
+  $("savedSub").textContent = R.length ? `${dur(typing).replace(/<[^>]+>/g, "")} of typing at ${D.typing_wpm} wpm, done in ${dur(speak).replace(/<[^>]+>/g, "")} of talking` : `nothing dictated ${label} yet`;
+  $("words").textContent = fmt(words);
+  $("wordsSub").textContent = `${fmt(R.length)} dictation${R.length === 1 ? "" : "s"} ${label}`;
+
+  // streak: consecutive days with a dictation, ending today (or yesterday if not yet today)
+  const dayset = new Set(rows.map(r => r.t.toDateString())); let d = new Date(today0), n = 0;
+  if (!dayset.has(d.toDateString())) d = new Date(d - DAY);
+  while (dayset.has(d.toDateString())) { n++; d = new Date(d - DAY); }
+  $("streak").innerHTML = `${n}<small>day${n === 1 ? "" : "s"}</small>`;
+  $("streakSub").textContent = dayset.has(today0.toDateString()) ? "including today" : n ? "dictate today to keep it going" : "start one today";
+
+  // words per day (hours for "today")
+  const daily = $("daily"), axis = $("dailyAxis"); daily.innerHTML = axis.innerHTML = "";
+  let buckets;
+  $("dailyTitle").textContent = days === 1 ? "Words per hour, today" : "Words per day";
+  if (days === 1) buckets = [...Array(24)].map((_, h) => ({label: `${h}:00`, n: R.filter(r => r.t.getHours() === h).reduce((s, r) => s + r.words, 0)}));
+  else { const span = Math.max(1, Math.round((today0 - new Date(from.getFullYear(), from.getMonth(), from.getDate())) / DAY) + 1);
+         buckets = [...Array(span)].map((_, i) => { const day = new Date(today0 - (span - 1 - i) * DAY);
+           return {label: day.toLocaleDateString(undefined, {weekday: "short", day: "numeric", month: "short"}),
+                   n: R.filter(r => r.t.toDateString() === day.toDateString()).reduce((s, r) => s + r.words, 0)}; }); }
+  const top = Math.max(1, ...buckets.map(b => b.n));
+  buckets.forEach(b => { const bar = el("div", b.n ? "" : "zero"); bar.style.height = (b.n / top * 100) + "%"; hover(bar, `${b.label} · ${fmt(b.n)} words`); daily.append(bar); });
+  [buckets[0], buckets[Math.floor(buckets.length / 2)], buckets[buckets.length - 1]].forEach(b => axis.append(el("span", "", b.label)));
+
+  // speed
+  const waits = R.map(r => r.wait), med = pct(waits, .5);
+  $("median").innerHTML = R.length ? `${med.toFixed(2)}<small>s</small>` : "–";
+  const hist = $("waitHist"); hist.innerHTML = "";
+  const bins = [...Array(20)].map((_, i) => waits.filter(w => w >= i * .1 && (i === 19 ? true : w < (i + 1) * .1)).length), hmax = Math.max(1, ...bins);
+  bins.forEach((c, i) => { const b = el("div"); b.style.height = (c / hmax * 100) + "%"; hover(b, `${(i * .1).toFixed(1)}${i === 19 ? "s+" : "–" + ((i + 1) * .1).toFixed(1) + "s"} · ${c}`); hist.append(b); });
+  const audio = R.reduce((s, r) => s + r.audio, 0), longest = R.reduce((m, r) => r.audio > (m ? m.audio : 0) ? r : m, null);
+  const kv = [["slowest 10%", R.length ? `${pct(waits, .9).toFixed(2)}s` : "–"],
+              ["speaking speed", audio ? `${Math.round(words / (audio / 60))} wpm` : "–"],
+              ["average dictation", R.length ? `${(audio / R.length).toFixed(1)}s · ${Math.round(words / R.length)} words` : "–"],
+              ["longest", longest ? `${longest.audio.toFixed(0)}s · ${longest.words} words` : "–"]];
+  $("speed").innerHTML = ""; kv.forEach(([k, v]) => $("speed").append(el("span", "", k), el("span", "", v)));
+
+  // heatmap weekday x hour (Mon first)
+  const heat = $("heat"); heat.innerHTML = ""; heat.append(el("span"));
+  for (let h = 0; h < 24; h++) heat.append(el("span", "", h % 6 === 0 ? String(h) : ""));
+  const grid = [...Array(7)].map(() => Array(24).fill(0)); R.forEach(r => grid[(r.t.getDay() + 6) % 7][r.t.getHours()] += r.words);
+  const gmax = Math.max(1, ...grid.flat()), names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+  grid.forEach((row, wd) => { heat.append(el("span", "", names[wd]));
+    row.forEach((v, h) => { const c = el("i"); if (v) c.style.background = `color-mix(in srgb, var(--accent) ${15 + 85 * v / gmax}%, var(--line))`;
+      hover(c, `${names[wd]} ${h}:00 · ${fmt(v)} words`); heat.append(c); }); });
+
+  // apps
+  const apps = {}; R.forEach(r => { if (r.app) apps[r.app] = (apps[r.app] || 0) + r.words; });
+  const pretty = a => (a.split(".").pop() || a).replace(/^\w/, c => c.toUpperCase());
+  const list = Object.entries(apps).sort((a, b) => b[1] - a[1]).slice(0, 7), amax = Math.max(1, ...list.map(a => a[1]));
+  const box = $("apps"); box.innerHTML = "";
+  if (!list.length) box.append(el("div", "empty", "Apps are recorded from now on; dictate a bit and they'll show up here."));
+  list.forEach(([a, w]) => { const row = el("div", "row"), tr = el("div", "track"), b = el("b"); b.style.width = (w / amax * 100) + "%"; tr.append(b);
+    row.append(el("span", "name", pretty(a)), tr, el("span", "n", fmt(w))); hover(row, `${a} · ${fmt(w)} words`); box.append(row); });
+
+  // top words
+  const counts = {}; R.forEach(r => (r.text.toLowerCase().match(/[a-z][a-z']{2,}/g) || []).forEach(w => { if (!STOP.has(w)) counts[w] = (counts[w] || 0) + 1; }));
+  const chips = $("top"); chips.innerHTML = "";
+  const tw = Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 24);
+  if (!tw.length) chips.append(el("div", "empty", "Nothing yet."));
+  tw.forEach(([w, c]) => { const s = el("span", "", w); s.append(el("b", "", c)); chips.append(s); });
+
+  search();
+}
+
+// word-list fixes (not range-dependent)
+const fx = $("fixes");
+if (!D.fixes.length) fx.append(Object.assign(el("tr"), {innerHTML: '<td class="empty">No corrections yet. Use “Fix last dictation…” in the pill menu and voxel learns them.</td>'}));
+D.fixes.forEach(([wrong, right, n]) => { const tr = el("tr"); tr.append(el("td", "", wrong), el("td", "arrow", "→"), el("td", "", right), el("td", "n", n ? `seen ${n}×` : ""));
+  tr.lastChild.style.cssText = "text-align:right;color:var(--dim)"; fx.append(tr); });
+
+// searchable list (latest first)
+function search() {
+  const q = $("q").value.trim().toLowerCase(), list = $("list"); list.innerHTML = "";
+  const hits = rows.filter(r => !q || r.text.toLowerCase().includes(q)).slice(-300).reverse();
+  if (!hits.length) list.append(el("div", "empty", q ? "No matches." : "No dictations yet."));
+  hits.forEach(r => { const it = el("div", "item"), when = el("div", "when", r.t.toLocaleDateString(undefined, {day: "numeric", month: "short"}) + " " + r.t.toLocaleTimeString(undefined, {hour: "2-digit", minute: "2-digit"}));
+    if (r.app) when.append(el("span", "app", r.app.split(".").pop()));
+    const body = el("div");
+    if (q) { const lo = r.text.toLowerCase(); let i = 0, j; while ((j = lo.indexOf(q, i)) >= 0) { body.append(r.text.slice(i, j), el("mark", "", r.text.slice(j, j + q.length))); i = j + q.length; } body.append(r.text.slice(i)); }
+    else body.textContent = r.text;
+    it.append(when, body); list.append(it); });
+}
+$("q").oninput = search;
+document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("#tabs button").forEach(x => x.classList.toggle("on", x === b)); render(+b.dataset.d); });
+$("foot").textContent = `Updated ${now.toLocaleString(undefined, {dateStyle: "medium", timeStyle: "short"})} · history keeps ${D.history_days ? D.history_days + " days" : "everything"} · time saved = typing at ${D.typing_wpm} wpm − talking − waiting · private to you, never uploaded`;
+// open on the smallest range that holds all your history (a new install shouldn't show 28 empty days)
+const first = rows.length ? Math.min(...rows.map(r => r.t)) : +today0;
+const start = first >= today0 - 6 * DAY ? 7 : 30;
+document.querySelector(`#tabs button[data-d="${start}"]`).classList.add("on"); render(start);
+</script>
+</body></html>

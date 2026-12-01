@@ -10,7 +10,7 @@ Overlay protocol additions (the rest is in overlay.py's docstring):
   from the pill (stdout): fix <json {"old": ..., "new": ...}> | stats | open stats | commands on | commands off
 
 Env: VOXEL_PRIMARY, VOXEL_FALLBACK, VOXEL_HOTKEY (default "ctrl+meta"), VOXEL_PAUSE_MS, VOXEL_OVERLAY(_POS)."""
-import os, glob, html, json, queue, re, selectors, subprocess, sys, threading, time, datetime
+import os, glob, json, queue, re, selectors, subprocess, sys, threading, time, datetime
 import evdev
 import numpy as np
 from evdev import ecodes as e
@@ -461,7 +461,7 @@ def paste_job(sess, put, paster, held, state):
     if time.time() - trimmed[0] > 86400: trim_history(); trimmed[0] = time.time()
     with hist_lock, open(LOG, "a") as f:
         f.write(f"{datetime.datetime.now().isoformat(timespec='seconds')}\t{sess.release_at - sess.t0:.1f}s\t"
-                f"{took:.2f}s\t{flat(text)}\n")
+                f"{took:.2f}s\t{flat(cls) or '-'}\t{flat(text)}\n")     # time, audio, wait, app, text
     overlay("stats " + json.dumps(stats()))
 
 
@@ -663,25 +663,27 @@ def fix_history(old, new):
         try: lines = open(LOG, encoding="utf-8").readlines()
         except FileNotFoundError: return False
         for i in range(len(lines) - 1, -1, -1):
-            p = lines[i].rstrip("\n").split("\t", 3)
-            if len(p) == 4 and flat(p[3]) == flat(old):
-                lines[i] = "\t".join(p[:3] + [flat(new)]) + "\n"
+            p = lines[i].rstrip("\n").split("\t")
+            if len(p) in (4, 5) and flat(p[-1]) == flat(old):
+                lines[i] = "\t".join(p[:-1] + [flat(new)]) + "\n"
                 open(LOG + ".tmp", "w", encoding="utf-8").writelines(lines); os.replace(LOG + ".tmp", LOG)
                 return True
         return False
 
 
 def history_rows():
-    """[(datetime, audio s, ready s, text)] for every dictation in history.log that pasted something."""
+    """[(datetime, audio s, ready s, text, app)] for every dictation in history.log that pasted something.
+    Lines are time, audio, wait, [app,] text; the app column was added on 2026-12-01 (older lines: app "")."""
     with hist_lock:
         try: lines = open(LOG, encoding="utf-8").readlines()
         except FileNotFoundError: return []
     rows = []
     for l in lines:
-        p = l.rstrip("\n").split("\t", 3)
+        p = l.rstrip("\n").split("\t")
         try:
-            if len(p) == 4 and p[3].strip():
-                rows.append((datetime.datetime.fromisoformat(p[0]), float(p[1].rstrip("s")), float(p[2].rstrip("s")), p[3]))
+            if len(p) in (4, 5) and p[-1].strip():
+                app = p[3] if len(p) == 5 and p[3] != "-" else ""
+                rows.append((datetime.datetime.fromisoformat(p[0]), float(p[1].rstrip("s")), float(p[2].rstrip("s")), p[-1], app))
         except ValueError:
             pass
     return rows
@@ -707,52 +709,27 @@ def stats(rows=None, now=None):
             "history_days": settings.get("history_days", 30)}
 
 
+ACCENTS = {"Red": "#ff4646", "Amber": "#ffb03c", "White": "#e8e8ec", "Blue": "#4c8dff", "Green": "#3ddc84"}
+
+
 def stats_page(now=None):
-    """Write ~/.local/share/voxel/stats.html (self-contained, dark) and return its path."""
+    """Write ~/.local/share/voxel/stats.html from the stats_page.html template (data embedded as JSON; private, 0600)."""
     rows, now = history_rows(), now or datetime.datetime.now()
-    st, days = stats(rows, now), [now.date() - datetime.timedelta(days=i) for i in range(29, -1, -1)]
-    per_day = {d: 0 for d in days}
-    for r in rows:
-        if r[0].date() in per_day: per_day[r[0].date()] += nwords(r[3])
-    top = max(per_day.values()) or 1
-    bars = "".join(f'<div class="bar" title="{d:%a %d %b}: {n} words"><i style="height:{n / top * 100:.1f}%"></i>'
-                   f'<span>{d:%d}</span></div>' for d, n in per_day.items())
-    audio, ready = sum(r[1] for r in rows), sum(r[2] for r in rows)
-    wpm = st["words_all"] / (audio / 60) if audio else 0
     try: rules = [l.split("=>", 1) for l in open(textfx.WORDS_PATH, encoding="utf-8") if "=>" in l and not l.lstrip().startswith("#")]
     except FileNotFoundError: rules = []
     texts = "\n".join(r[3] for r in rows)
-    seen = sorted(((len(re.findall(rf"(?i)(?<!\w){re.escape(r.strip())}(?!\w)", texts)), w.strip(), r.strip())
-                   for w, r in rules if r.strip()), reverse=True)
-    fixes = "".join(f"<tr><td>{html.escape(r)}</td><td class=dim>{html.escape(w)}</td><td>{n}</td></tr>"
-                    for n, w, r in seen[:10] if n) or '<tr><td class=dim colspan=3>none yet</td></tr>'
-    hd = st["history_days"]
-    card = lambda v, label: f'<div class="card"><b>{v}</b><span>{label}</span></div>'
-    page = f"""<!doctype html><meta charset="utf-8"><title>voxel stats</title>
-<style>
-body {{ background: #0e0e10; color: #eee; font: 15px/1.4 system-ui, sans-serif; max-width: 860px; margin: 40px auto; padding: 0 16px; }}
-h1 {{ font-weight: 600; font-size: 22px; }} h2 {{ font-size: 15px; color: #aaa; font-weight: 500; margin-top: 36px; }}
-.cards {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }}
-.card {{ background: #1a1a1e; border-radius: 12px; padding: 14px 16px; }}
-.card b {{ display: block; font-size: 26px; font-weight: 600; }} .card span, .dim {{ color: #888; font-size: 13px; }}
-.chart {{ display: flex; align-items: flex-end; gap: 4px; height: 160px; background: #1a1a1e; border-radius: 12px; padding: 14px 14px 24px; }}
-.bar {{ flex: 1; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; position: relative; }}
-.bar i {{ display: block; background: #e5484d; border-radius: 3px 3px 0 0; min-height: 1px; }}
-.bar span {{ position: absolute; bottom: -18px; width: 100%; text-align: center; font-size: 10px; color: #666; }}
-table {{ border-collapse: collapse; width: 100%; }} td {{ padding: 6px 8px; border-bottom: 1px solid #222; }}
-</style>
-<h1>voxel</h1>
-<div class="cards">{card(st["words_today"], "words today")}{card(st["dictations_today"], "dictations today")}
-{card(st["minutes_saved_today"], "minutes saved today")}{card(st["words_week"], "words, last 7 days")}
-{card(st["words_all"], f"words in history ({'all kept' if not hd else f'last {hd} days'})")}
-{card(f"{ready / len(rows):.2f}s" if rows else "–", "average wait after release")}{card(f"{wpm:.0f}", "your speaking wpm")}</div>
-<h2>Words per day, last 30 days</h2><div class="chart">{bars}</div>
-<h2>Word-list fixes seen most in history</h2><table>{fixes}</table>
-<p class="dim">Minutes saved = words ÷ {TYPING_WPM} wpm typing − time spent speaking − waiting. Updated {now:%d %b %H:%M}.</p>
-"""
+    fixes = sorted(([w.strip(), r.strip(), len(re.findall(rf"(?i)(?<!\w){re.escape(r.strip())}(?!\w)", texts))]
+                    for w, r in rules if r.strip()), key=lambda f: -f[2])[:12]
+    try: accent = ACCENTS.get(json.load(open(os.path.expanduser("~/.config/voxel/overlay.json"))).get("accent"), ACCENTS["Red"])
+    except Exception: accent = ACCENTS["Red"]
+    data = {"now": now.isoformat(timespec="seconds"), "accent": accent, "typing_wpm": TYPING_WPM,
+            "history_days": settings.get("history_days", 30), "fixes": fixes,
+            "rows": [[t.isoformat(timespec="seconds"), a, w, app, text, nwords(text)] for t, a, w, text, app in rows]}
+    blob = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")      # can't close the <script> early
+    page = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "stats_page.html"), encoding="utf-8").read()
     path = os.path.join(os.path.dirname(LOG), "stats.html")
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    open(path, "w", encoding="utf-8").write(page); os.chmod(path, 0o600)
+    open(path, "w", encoding="utf-8").write(page.replace("__DATA__", blob)); os.chmod(path, 0o600)
     return path
 
 

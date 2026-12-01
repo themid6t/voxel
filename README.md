@@ -73,7 +73,10 @@ Right-click → *Fix last dictation…* (or double-click the hover note) opens a
 
 ## Stats
 The menu's first line shows today's words and time saved compared with typing at 40 wpm.
-*Open stats…* opens a page with the last 30 days: words per day, speaking speed, average wait and the most-used word-list fixes.
+*Open stats…* opens a private dashboard (a local file, never uploaded) for today, 7 days, 30 days or everything:
+time saved, words, daily streak, words per day, a weekday × hour heat map, which apps you dictate into,
+wait-time spread and speaking speed, your most-used words, word-list fixes, and a searchable list of every dictation.
+The page is `stats_page.html` filled with your history.
 
 ## How it behaves
 - **Cuts happen only at pauses.** Speak 60s without a gap and it is sent as one piece. That is slower, but no words get cut mid-way.
@@ -88,7 +91,7 @@ The menu's first line shows today's words and time saved compared with typing at
   - A dead server is detected within 3s, and the fallback is then preferred for 60s.
   - If both fail, you get a notification and the audio is saved to `~/.local/share/voxel/failed-*.wav`.
 - **Privacy:** history, settings and word list are readable only by you; server replies are stripped of control characters before pasting.
-- **History:** every dictation (text only, no audio) is logged to `~/.local/share/voxel/history.log` and kept for
+- **History:** every dictation (time, length, wait, app, text; no audio) is logged to `~/.local/share/voxel/history.log` and kept for
   30 days. Menu → *History* opens it, changes how long it's kept (1 day, 7 days, 30 days, forever) or clears it.
 - **Connection:** opened the moment you press the keys, and reused for every phrase of that dictation.
 - **Music:** anything playing (Spotify, browsers, VLC: any MPRIS player) pauses while you dictate and resumes when you

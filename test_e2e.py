@@ -53,5 +53,9 @@ finally:
         if int(pid) != os.getpid(): os.kill(int(pid), 9)   # kate.kill() alone leaves the window open
 got = open(out).read()
 print("pasted:", repr(got))
-print(sh("tail", f"-{len(recs)}", os.path.expanduser("~/.local/share/voxel/history.log")))
+hist = os.path.expanduser("~/.local/share/voxel/history.log")
+lines = open(hist).readlines(); ours = lines[-len(recs):]
+print("".join(ours), end="")
+open(hist + ".tmp", "w").writelines(lines[:-len(recs)]); os.chmod(hist + ".tmp", 0o600)
+os.replace(hist + ".tmp", hist)                  # test runs aren't your dictations: keep them out of history and stats
 assert got.strip(), "nothing pasted"
