@@ -68,7 +68,7 @@ primary_down_until = 0.0
 
 SETTINGS = os.path.expanduser("~/.config/voxel/settings.json")
 # per-app rules: window-class substring (case-insensitive, first match wins) -> enter, case (lower|sentence|as-is), space
-APPS = {"slack": {"enter": True}, "discord": {"enter": True}, "thunderbird": {"case": "sentence"}}
+APPS = {"thunderbird": {"case": "sentence"}}             # e.g. "konsole": {"enter": false} opts an app out of Enter
 settings = {"fillers": True, "numbers": True, "media": True, "sounds": False, "enter": False, "history_days": 30,
             "commands": True, "apps": APPS}          # persisted; toggled from the pill's right-click menu
 DEFAULTS = dict(settings, keys=KEYS)
@@ -132,14 +132,18 @@ def app_rule(cls):
 
 def render(raw, cls, verbatim=False, enter=None):
     """Raw model text -> (text to paste, press enter) for window class `cls`. verbatim: text the user already fixed,
-    so only Enter / space / terminal rules apply. Enter: said "send it" > app rule > `enter` (default: the setting).
-    Terminals: one line, and Enter only from an explicit app rule for that terminal."""
+    so only Enter / space / terminal rules apply. Enter: the menu's "Press Enter after pasting" is the master switch
+    (`enter` overrides it, e.g. False for re-paste); an app rule `"enter": false` opts that app out. Saying "send it"
+    presses Enter once even with the switch off, except in terminals.
+    Terminals: always one line; Enter only when the switch is on (server text can't carry newlines, see core.safe_text)."""
     rule = app_rule(cls)
     text, said = (raw, False) if verbatim else textfx.render(raw, rule.get("case", "lower"), settings["fillers"],
                                                              settings["numbers"], settings.get("commands", True))
-    if cls in TERMINALS:          # a newline or Enter would run the command: only an explicit app rule may send it
-        return " ".join(text.split()), bool(rule.get("enter", False))
-    return text, said or rule.get("enter", settings.get("enter", False) if enter is None else enter)
+    master = settings.get("enter", False) if enter is None else enter
+    auto = bool(master and rule.get("enter", True))
+    if cls in TERMINALS:          # a newline would run the command; "send it" (server-decided text) never presses Enter
+        return " ".join(text.split()), auto
+    return text, bool(said or auto)
 
 
 class Overlay:

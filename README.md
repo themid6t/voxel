@@ -53,16 +53,18 @@ Say them as their own phrase, with a pause before and after, so normal sentences
 - **"scratch that"**: deletes the phrase before it.
 
 ## Per-app rules
-`"apps"` in `~/.config/voxel/settings.json`, matched against the window's class (first match wins):
+*Press Enter after pasting* in the menu is the master switch: off means voxel never presses Enter
+(except when you say "send it"), on means it presses Enter everywhere, terminals included.
+`"apps"` in `~/.config/voxel/settings.json` fine-tunes this per window class (first match wins):
 ```json
-"apps": {"slack": {"enter": true}, "discord": {"enter": true}, "thunderbird": {"case": "sentence"}}
+"apps": {"thunderbird": {"case": "sentence"}, "konsole": {"enter": false}}
 ```
-- `enter`: press Enter after pasting in that app.
+- `enter: false`: never press Enter in that app, even with the switch on.
 - `case`: `lower` (default), `sentence` (capital after . ? !) or `as-is` (the model's own casing).
 - `space`: add the trailing space (default true).
 
-**Terminals are special:** text is always one line there, and voxel only presses Enter if that terminal has its own
-`"enter": true` rule. Neither the global setting nor "send it" can run a command in your shell.
+**Terminals:** text is always pasted as one line, and "send it" never presses Enter there. Text from the server
+can't contain line breaks or escape codes, so it can't run anything by itself.
 
 ## Fix and learn
 Right-click → *Fix last dictation…* (or double-click the hover note) opens a small editor with the last text.

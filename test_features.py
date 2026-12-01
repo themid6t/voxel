@@ -14,17 +14,17 @@ R = voxel.render
 # per-app rules + commands at paste time
 assert R("Hello. New line. How are you?", "kate") == ("hello.\nhow are you?", False)
 assert R("Hello there. how are you?", "org.mozilla.thunderbird") == ("Hello there. How are you?", False)
-assert R("Sounds good.", "Slack") == ("sounds good.", True) == R("Sounds good.", "slack")
+assert R("Sounds good.", "Slack") == ("sounds good.", False)              # switch off: no Enter anywhere
 assert R("Hello. New line. ls", "konsole") == ("hello. ls", False)               # terminal: newline -> space
 assert R("echo  hi. New line. Send it.", "konsole") == ("echo hi.", False)       # terminal: never "send it" Enter
 assert R("Hello. Scratch that.", "kate") == ("", False)
-voxel.settings["apps"] = {"kate": {"case": "as-is", "enter": False, "space": False}, "": {"enter": True}}
+voxel.settings["apps"] = {"kate": {"case": "as-is", "enter": False, "space": False}}
 assert R("Meet Bob.", "org.kde.kate") == ("Meet Bob.", False)
 voxel.settings["enter"] = True
-assert R("Meet Bob.", "org.kde.kate")[1] is False and R("hi", "firefox")[1] is True  # app rule beats global
-assert R("Kept As Is. New line. x", "konsole", verbatim=True) == ("Kept As Is. New line. x", False)  # nor global
-voxel.settings["apps"]["konsole"] = {"enter": True}
-assert R("a.\tb", "konsole") == ("a. b", True)                       # only an explicit rule for that terminal
+assert R("Meet Bob.", "org.kde.kate")[1] is False and R("hi", "firefox")[1] is True  # app opts out of the switch
+assert R("Kept As Is. New line. x", "konsole", verbatim=True) == ("Kept As Is. New line. x", True)  # switch on: terminals too
+voxel.settings["apps"]["konsole"] = {"enter": False}
+assert R("a.\tb", "konsole") == ("a. b", False)                      # a terminal can opt out
 voxel.settings.update(enter=False, commands=False, apps=dict(voxel.APPS))
 assert R("Hello. New line.", "kate") == ("hello. new line.", False)
 voxel.settings["commands"] = True
@@ -100,14 +100,14 @@ def run(cls, *jobs):
 voxel.settings.update(sounds=False, enter=False, apps=dict(voxel.APPS, kate={"space": False}))
 voxel.notify = lambda m: None
 assert run("firefox", Sess("Hello there.")) == [("paste", "hello there. ", "firefox")]
-assert run("slack", Sess("Hello there.")) == [("paste", "hello there.", "slack"), ("enter",)]
+assert run("slack", Sess("Hello there.")) == [("paste", "hello there. ", "slack")]          # switch off: no Enter
 assert run("org.kde.kate", Sess("Hello.")) == [("paste", "hello.", "org.kde.kate")]
 assert run("konsole", Sess("ls. New line. pwd")) == [("paste", "ls. pwd ", "konsole")]
 assert run("firefox", Sess("Dear Bob. New line.")) == [("paste", "dear bob.\n", "firefox")]   # no space after a newline
 assert run("firefox", Sess("Send it.")) == [("enter",)] and run("firefox", Sess("Scratch that.")) == []
 assert run("firefox", Sess("Hi Bob. New line. ok")) and voxel.last_raw == "Hi Bob. New line. ok"
 assert run("org.mozilla.thunderbird", "repaste") == [("paste", "Hi bob.\nOk ", "org.mozilla.thunderbird")]
-assert run("konsole", "repaste") == [("paste", "hi bob. ok ", "konsole")] and run("slack", "repaste")[-1] == ("enter",)
+assert run("konsole", "repaste") == [("paste", "hi bob. ok ", "konsole")] and run("slack", "repaste")[-1][0] == "paste"
 voxel.settings["enter"] = True                                    # global Enter: not on re-paste, yes on dictation
 assert run("", "repaste") == [("paste", "hi bob.\nok ", "")] and run("", Sess("x"))[-1] == ("enter",)
 voxel.fix("hi bob. ⏎ ok", "Hi Bob ⏎ OK")
