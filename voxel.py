@@ -113,6 +113,7 @@ def make_hotkeys():
         log(f"keys in settings.json: {ex}; using defaults"); return [Hotkey(HOTKEY)]
 paused = False                                          # not persisted: a restart always comes back listening
 last_text = ""                                          # last dictation as pasted
+last_unfiltered = ""                                    # last dictation incl. phrases the voice filter dropped ("" if none)
 last_raw = ""                                           # ... as the model wrote it (re-paste re-renders it per app); "" after a fix
 live_lock = threading.Lock()                            # a session's live text can't land after it lost the pill
 
@@ -173,7 +174,8 @@ class Overlay:
                 self.p = None
 
     def settings_line(self):
-        return "settings " + json.dumps(dict(settings, paused=paused, has_last=bool(last_text)))
+        return "settings " + json.dumps(dict(settings, paused=paused, has_last=bool(last_text),
+                                             has_unfiltered=bool(last_unfiltered)))
 
     def _listen(self, p):
         for line in p.stdout:
@@ -295,6 +297,7 @@ class Session:
         self.loudest, self.clipped, self.samples = -200.0, 0, 0     # mic health: muted? clipping?
         self.live = True                                      # owns the pill's live text until released
         self.vf = voice_filter() if settings.get("voice_filter") else None
+        self.all_texts, self.dropped = [], 0                  # every phrase, kept or dropped by the voice filter
         self.reader = threading.Thread(target=self._read, daemon=True); self.reader.start()
         self.worker = threading.Thread(target=self._work, daemon=True); self.worker.start()
 
@@ -323,7 +326,8 @@ class Session:
                 if settings.get("voice_samples"): save_sample(s[2], keep, score, lv)
                 log(f"voice filter: {'kept' if keep else 'DROPPED'} {len(s[2]) / SR:.1f}s phrase, "
                     f"match {'-' if score is None else f'{score:.2f}'}, level {lv:.1f} dB")
-                if not keep: continue
+                self.all_texts.append(text)
+                if not keep: self.dropped += 1; continue
                 self.texts.append(text)
             else:
                 self.texts.append(self._tx(s[2]))
@@ -361,6 +365,10 @@ class Session:
         self.q.put(None); self.worker.join()
         for c in self.conns.values(): c.close()
         return join(self.texts)
+
+    def unfiltered(self):
+        """The dictation with the phrases the voice filter dropped put back ("" if it dropped nothing)."""
+        return join(self.all_texts) if getattr(self, "dropped", 0) else ""
 
     def mic_problem(self):
         """'muted' if the mic gave (near) digital silence for 2s+, 'loud' if it clipped a lot, else None."""
@@ -452,7 +460,12 @@ def paste_worker(jobs, paster, held, state):
 
 
 def paste_job(sess, put, paster, held, state):
-    global last_text, last_raw
+    global last_text, last_raw, last_unfiltered
+    if sess == "repaste-unfiltered":
+        if last_unfiltered and wait_keys_free(held, state, 5):
+            cls = paster.window(); text, enter = render(last_unfiltered, cls, enter=False)
+            put(text, cls, enter); log(f"pasted last dictation without the voice filter -> {cls or '?'}")
+        return
     if sess == "repaste":
         if last_text and wait_keys_free(held, state, 5):
             cls = paster.window()     # the target app's rules; Enter only from its rule or a spoken "send it"
@@ -462,6 +475,9 @@ def paste_job(sess, put, paster, held, state):
         return
     raw = sess.stop()
     took = time.time() - sess.release_at
+    unf = sess.unfiltered() if hasattr(sess, "unfiltered") else ""
+    if unf or last_unfiltered:
+        last_unfiltered = unf; overlay(overlay.settings_line())      # enables/disables "paste without filter"
     cls, text, enter = "", "", False
     if raw:
         if not wait_keys_free(held, state):
@@ -488,7 +504,10 @@ def paste_job(sess, put, paster, held, state):
         elif problem == "loud":
             overlay("msg mic too loud: lower input volume")
         else:
-            overlay(("paused" if paused else "idle") if text or enter else "nope")   # heard nothing: red blip
+            if not text and not enter and unf:
+                overlay("msg only other voices heard (menu: paste without filter)")
+            else:
+                overlay(("paused" if paused else "idle") if text or enter else "nope")   # heard nothing: red blip
     if sess.failed:   # keep the audio so nothing said is lost
         wav = os.path.join(os.path.dirname(LOG), f"failed-{datetime.datetime.now():%Y%m%d-%H%M%S}.wav")
         os.makedirs(os.path.dirname(wav), exist_ok=True)
@@ -579,6 +598,8 @@ def main():
             settings[k] = v in ("keep", "on"); save_settings()
         elif cmd == "repaste":
             jobs.put("repaste"); return
+        elif cmd == "repaste unfiltered":
+            jobs.put("repaste-unfiltered"); return
         elif cmd.startswith("fix "):
             d = json.loads(cmd[4:]); fix(str(d["old"]), str(d["new"])); return
         elif cmd == "stats":

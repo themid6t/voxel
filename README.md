@@ -83,7 +83,11 @@ Menu → *Experimental → Only my voice* (off by default) drops phrases that ar
 - **Voice match:** each phrase (1s or longer) is compared with your voice print. `speaker.py`, WeSpeaker CAM++ model, about 40 ms per phrase, run alongside transcription so it adds no wait.
 - **Loudness gate:** phrases far quieter than your usual level (someone across the room) are dropped.
 - **Setup:** build your voice print once with `uv run speaker.py enroll <your recordings…>`; it's saved privately in `~/.config/voxel/voiceprint.npz`.
-- **Tuning:** `voice_match` (0.38) and `voice_quieter` (18 dB) in settings.json.
+- **Short phrases:** 0.4–1s phrases need only a 0.25 match; anything shorter is always kept.
+- **Safety net:** when the filter dropped something, menu → *Paste last without voice filter* pastes the full dictation.
+  If a whole dictation was dropped the pill says "only other voices heard".
+- **Tuning:** `voice_match` (0.38) and `voice_quieter` (18 dB) in settings.json. `voice_samples: true` saves each phrase
+  with its score (privately, `~/.local/share/voxel/voice-samples/`) for tuning.
 
 ## How it behaves
 - **Cuts happen only at pauses.** Speak 60s without a gap and it is sent as one piece. That is slower, but no words get cut mid-way.

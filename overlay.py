@@ -24,7 +24,7 @@ and reads one command per line from its stdout (menu actions; nothing else is pr
   pause | resume | fillers keep | fillers drop | numbers on | numbers off | media on | media off
   | sounds on | sounds off | enter on | enter off | repaste
   | capture hold | capture hold2 | capture repaste | capture cancel | clear hold2   (voxel then asks for the keys in a msg)
-  | history <days, 0 = forever> | clear history | voicefilter on | voicefilter off | commands on | commands off
+  | history <days, 0 = forever> | clear history | voicefilter on | voicefilter off | repaste unfiltered | commands on | commands off
   | stats (asks for a fresh stats line; sent when the menu opens) | open stats
   | fix {"old": <text>, "new": <text>}   (single-line JSON, from "Fix last dictation…")
 Try it alone: uv run overlay.py --demo"""
@@ -484,6 +484,8 @@ class Pill(QWidget):
         toggle("Voice commands (new line, send it, scratch that)", "commands", "commands on", "commands off")
         m.addAction("Paste last dictation", lambda: out("repaste")).setEnabled(bool(s["has_last"]))
         m.addAction("Fix last dictation…", self.open_fixer).setEnabled(bool(self.last))
+        if s.get("voice_filter"):
+            m.addAction("Paste last without voice filter", lambda: out("repaste unfiltered")).setEnabled(bool(s.get("has_unfiltered")))
         def submenu(title):
             sm = StayMenu(title, m); m.addMenu(sm); sm.setStyleSheet(MENU_CSS); sm.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
             sm.setWindowFlags(sm.windowFlags() | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint)
