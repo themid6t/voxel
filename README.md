@@ -78,6 +78,13 @@ time saved, words, daily streak, words per day, a weekday × hour heat map, whic
 wait-time spread and speaking speed, your most-used words, word-list fixes, and a searchable list of every dictation.
 The page is `stats_page.html` filled with your history.
 
+## Experimental: only my voice
+Menu → *Experimental → Only my voice* (off by default) drops phrases that aren't you, before they're transcribed:
+- **Voice match:** each phrase (1s or longer) is compared with your voice print. `speaker.py`, WeSpeaker CAM++ model, about 40 ms per phrase, run alongside transcription so it adds no wait.
+- **Loudness gate:** phrases far quieter than your usual level (someone across the room) are dropped.
+- **Setup:** build your voice print once with `uv run speaker.py enroll <your recordings…>`; it's saved privately in `~/.config/voxel/voiceprint.npz`.
+- **Tuning:** `voice_match` (0.38) and `voice_quieter` (18 dB) in settings.json.
+
 ## How it behaves
 - **Cuts happen only at pauses.** Speak 60s without a gap and it is sent as one piece. That is slower, but no words get cut mid-way.
 - **Silence is never sent.** Trailing silence is dropped, and taps shorter than 0.3s are ignored.

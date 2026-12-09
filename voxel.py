@@ -70,7 +70,9 @@ SETTINGS = os.path.expanduser("~/.config/voxel/settings.json")
 # per-app rules: window-class substring (case-insensitive, first match wins) -> enter, case (lower|sentence|as-is), space
 APPS = {"thunderbird": {"case": "sentence"}}             # e.g. "konsole": {"enter": false} opts an app out of Enter
 settings = {"fillers": True, "numbers": True, "media": True, "sounds": False, "enter": False, "history_days": 30,
-            "commands": True, "apps": APPS}          # persisted; toggled from the pill's right-click menu
+            "commands": True, "apps": APPS,          # persisted; toggled from the pill's right-click menu
+            # experimental "only my voice" (speaker.py): off by default; thresholds tuned from real samples
+            "voice_filter": False, "voice_match": 0.38, "voice_quieter": 18.0, "voice_samples": False}
 DEFAULTS = dict(settings, keys=KEYS)
 
 
@@ -78,6 +80,7 @@ def _valid(k, v):
     """settings.json is hand-editable: a value of the wrong type falls back to its default."""
     if k == "keys": return isinstance(v, dict) and all(isinstance(a, str) and isinstance(b, str) for a, b in v.items())
     if k == "history_days": return type(v) is int and v >= 0
+    if k in ("voice_match", "voice_quieter"): return type(v) in (int, float)
     if k == "apps": return isinstance(v, dict) and all(isinstance(r, dict) for r in v.values())
     return type(v) is bool if isinstance(DEFAULTS.get(k), bool) else True
 
@@ -254,6 +257,29 @@ def sound(name):
 MEDIA_DELAY = 0.35      # seconds held before music is paused (taps and double-tap starts never touch it)
 
 
+_vf = None
+
+
+def voice_filter():
+    """The experimental voice filter (speaker.py), loaded once; None if there's no voice print yet."""
+    global _vf
+    try:
+        import speaker
+        if _vf is None or (_vf.match, _vf.quieter) != (settings["voice_match"], settings["voice_quieter"]):
+            _vf = speaker.Filter(settings["voice_match"], settings["voice_quieter"])
+            if _vf.ready(): speaker.extractor()                       # load the model now, not mid-dictation
+        return _vf if _vf.ready() else None
+    except Exception as ex:
+        log(f"voice filter unavailable: {ex!r}"); return None
+
+
+def save_sample(pcm, keep, score, lv):
+    """Data collection for tuning the voice filter (setting voice_samples): each phrase as a private wav."""
+    d = os.path.join(os.path.dirname(LOG), "voice-samples"); os.makedirs(d, mode=0o700, exist_ok=True)
+    name = f"{datetime.datetime.now():%H%M%S-%f}_{'keep' if keep else 'drop'}_{'na' if score is None else f'{score:.2f}'}_{lv:.0f}dB.wav"
+    open(os.path.join(d, name), "wb").write(wav_bytes(pcm)); os.chmod(os.path.join(d, name), 0o600)
+
+
 class Session:
     """One hold of the hotkey: mic -> pause segmenter -> ordered transcription queue."""
     def __init__(self):
@@ -268,6 +294,7 @@ class Session:
         self.media = Media() if settings.get("media", True) else None
         self.loudest, self.clipped, self.samples = -200.0, 0, 0     # mic health: muted? clipping?
         self.live = True                                      # owns the pill's live text until released
+        self.vf = voice_filter() if settings.get("voice_filter") else None
         self.reader = threading.Thread(target=self._read, daemon=True); self.reader.start()
         self.worker = threading.Thread(target=self._work, daemon=True); self.worker.start()
 
@@ -288,7 +315,18 @@ class Session:
             primary_down_until = time.time() + PRIMARY_RETRY
             self.backend = FALLBACK; self._conn(FALLBACK).warm()
         while (s := self.q.get()) is not None:
-            self.texts.append(self._tx(s[2]))
+            if getattr(self, "vf", None):      # check the voice while the phrase is being transcribed: no added wait
+                res = {}
+                t = threading.Thread(target=lambda pcm=s[2]: res.update(r=self.vf.keep(pcm))); t.start()
+                text = self._tx(s[2]); t.join()
+                keep, score, lv = res.get("r", (True, None, 0.0))
+                if settings.get("voice_samples"): save_sample(s[2], keep, score, lv)
+                log(f"voice filter: {'kept' if keep else 'DROPPED'} {len(s[2]) / SR:.1f}s phrase, "
+                    f"match {'-' if score is None else f'{score:.2f}'}, level {lv:.1f} dB")
+                if not keep: continue
+                self.texts.append(text)
+            else:
+                self.texts.append(self._tx(s[2]))
             if self.live:
                 shown = flat(textfx.render(join(self.texts), "lower", settings["fillers"], settings["numbers"],
                                            settings.get("commands", True))[0])
@@ -547,6 +585,10 @@ def main():
             overlay("stats " + json.dumps(stats())); return
         elif cmd == "open stats":
             subprocess.Popen(["xdg-open", stats_page()]); return
+        elif cmd in ("voicefilter on", "voicefilter off"):
+            settings["voice_filter"] = cmd.endswith("on"); save_settings()
+            if settings["voice_filter"] and not voice_filter():
+                overlay("msg no voice print yet: run speaker.py enroll")
         elif cmd.startswith("history ") and cmd.split()[1].isdigit():
             settings["history_days"] = int(cmd.split()[1]); save_settings(); trim_history()
         elif cmd == "clear history":

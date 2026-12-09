@@ -7,4 +7,5 @@ dependencies = [
     "numpy>=2.5.5",
     "onnxruntime>=1.32.0",
     "pyqt6>=6.12.1",
+    "sherpa-onnx>=2.0.3",
 ]

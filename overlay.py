@@ -24,7 +24,7 @@ and reads one command per line from its stdout (menu actions; nothing else is pr
   pause | resume | fillers keep | fillers drop | numbers on | numbers off | media on | media off
   | sounds on | sounds off | enter on | enter off | repaste
   | capture hold | capture hold2 | capture repaste | capture cancel | clear hold2   (voxel then asks for the keys in a msg)
-  | history <days, 0 = forever> | clear history | commands on | commands off
+  | history <days, 0 = forever> | clear history | voicefilter on | voicefilter off | commands on | commands off
   | stats (asks for a fresh stats line; sent when the menu opens) | open stats
   | fix {"old": <text>, "new": <text>}   (single-line JSON, from "Fix last dictation…")
 Try it alone: uv run overlay.py --demo"""
@@ -528,6 +528,9 @@ class Pill(QWidget):
         cm.setWindowFlags(cm.windowFlags() | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint)
         cm.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         cm.addAction("Delete all dictations", lambda: out("clear history"))
+        xm, _ = submenu("Experimental")
+        a = xm.addAction("Only my voice (voice match + loudness)"); a.setCheckable(True); a.setChecked(bool(s.get("voice_filter")))
+        a.toggled.connect(lambda v: (s.__setitem__("voice_filter", v), out("voicefilter on" if v else "voicefilter off")))
         m.addAction("Reset position", self.reset)
         m.hovered.connect(lambda _: self.menu_timer.start())          # any interaction restarts the 8 s
         m.aboutToHide.connect(self.menu_timer.stop); m.aboutToHide.connect(self.shield.hide)
