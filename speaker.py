@@ -12,7 +12,9 @@ MODEL = os.path.expanduser("~/.cache/voxel/models/wespeaker_en_voxceleb_CAM++.on
 MODEL_URL = ("https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/"
              "wespeaker_en_voxceleb_CAM%2B%2B.onnx")
 PRINT = os.path.expanduser("~/.config/voxel/voiceprint.npz")
-MIN_SECONDS = 1.0        # shorter phrases carry too little voice to judge: always kept
+MIN_SECONDS = 0.4        # shorter snippets carry too little voice to judge: always kept
+SHORT_SECONDS = 1.0      # 0.4-1 s phrases are judged with the lenient SHORT_MATCH (their scores are noisier)
+SHORT_MATCH = 0.25       # tuned 2026-12-09: your shortest quiet phrase scored 0.42, a 0.5 s leak of another voice 0.03
 _ext, _lock = None, threading.Lock()
 
 
@@ -54,7 +56,7 @@ def load_print():
 
 class Filter:
     """keep(pcm) -> (keep?, score, level dB). Thresholds: `match` (cosine) and `quieter` (dB below your usual level)."""
-    def __init__(self, match=0.45, quieter=18.0):
+    def __init__(self, match=0.38, quieter=18.0):
         self.v, self.level = load_print()
         self.match, self.quieter = match, quieter
 
@@ -66,7 +68,7 @@ class Filter:
         if lv < self.level - self.quieter: return False, None, lv        # far quieter than you: someone across the room
         if len(pcm) < MIN_SECONDS * SR: return True, None, lv
         score = float(embed(pcm) @ self.v)
-        return score >= self.match, score, lv
+        return score >= (min(self.match, SHORT_MATCH) if len(pcm) < SHORT_SECONDS * SR else self.match), score, lv
 
 
 def load_audio(path):
