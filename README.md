@@ -86,7 +86,7 @@ Menu → *Experimental → Only my voice* (off by default) drops phrases that ar
 - **Short phrases:** 0.4–1s phrases need only a 0.25 match; anything shorter is always kept.
 - **Safety net:** when the filter dropped something, menu → *Paste last without voice filter* pastes the full dictation.
   If a whole dictation was dropped the pill says "only other voices heard".
-- **Tuning:** `voice_match` (0.38) and `voice_quieter` (18 dB) in settings.json. `voice_samples: true` saves each phrase
+- **Tuning:** `voice_match` (0.38) and `voice_quieter` (18 dB) in settings.json. `voice_samples: true` saves each phrase (even with the filter off: shadow mode scores but never drops)
   with its score (privately, `~/.local/share/voxel/voice-samples/`) for tuning.
 
 ## How it behaves

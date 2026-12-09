@@ -275,10 +275,15 @@ def voice_filter():
         log(f"voice filter unavailable: {ex!r}"); return None
 
 
-def save_sample(pcm, keep, score, lv):
-    """Data collection for tuning the voice filter (setting voice_samples): each phrase as a private wav."""
+def save_sample(pcm, keep, score, lv, text=""):
+    """Data collection for tuning the voice filter (setting voice_samples): each phrase as a private wav, plus a line
+    in index.tsv (file, verdict, score, level, seconds, transcript) to label whose voice it was later."""
     d = os.path.join(os.path.dirname(LOG), "voice-samples"); os.makedirs(d, mode=0o700, exist_ok=True)
-    name = f"{datetime.datetime.now():%H%M%S-%f}_{'keep' if keep else 'drop'}_{'na' if score is None else f'{score:.2f}'}_{lv:.0f}dB.wav"
+    sc = "na" if score is None else f"{score:.2f}"
+    name = f"{datetime.datetime.now():%m%d-%H%M%S-%f}_{'keep' if keep else 'drop'}_{sc}_{lv:.0f}dB.wav"
+    with open(os.path.join(d, "index.tsv"), "a") as f:
+        f.write(f"{name}\t{'keep' if keep else 'drop'}\t{sc}\t{lv:.1f}\t{len(pcm) / SR:.1f}\t{flat(text)}\n")
+    os.chmod(os.path.join(d, "index.tsv"), 0o600)
     open(os.path.join(d, name), "wb").write(wav_bytes(pcm)); os.chmod(os.path.join(d, name), 0o600)
 
 
@@ -296,7 +301,9 @@ class Session:
         self.media = Media() if settings.get("media", True) else None
         self.loudest, self.clipped, self.samples = -200.0, 0, 0     # mic health: muted? clipping?
         self.live = True                                      # owns the pill's live text until released
-        self.vf = voice_filter() if settings.get("voice_filter") else None
+        # voice_filter: drop phrases that aren't you. voice_samples alone: shadow mode, score + save, never drop
+        self.vf = voice_filter() if settings.get("voice_filter") or settings.get("voice_samples") else None
+        self.enforce = bool(settings.get("voice_filter"))
         self.all_texts, self.dropped = [], 0                  # every phrase, kept or dropped by the voice filter
         self.reader = threading.Thread(target=self._read, daemon=True); self.reader.start()
         self.worker = threading.Thread(target=self._work, daemon=True); self.worker.start()
@@ -323,8 +330,9 @@ class Session:
                 t = threading.Thread(target=lambda pcm=s[2]: res.update(r=self.vf.keep(pcm))); t.start()
                 text = self._tx(s[2]); t.join()
                 keep, score, lv = res.get("r", (True, None, 0.0))
-                if settings.get("voice_samples"): save_sample(s[2], keep, score, lv)
-                log(f"voice filter: {'kept' if keep else 'DROPPED'} {len(s[2]) / SR:.1f}s phrase, "
+                if settings.get("voice_samples"): save_sample(s[2], keep, score, lv, text)
+                if not getattr(self, "enforce", True): keep = True   # shadow mode: the verdict is only recorded
+                log(f"voice filter: {'kept' if keep else 'DROPPED'}{'' if getattr(self, 'enforce', True) else ' (shadow)'} {len(s[2]) / SR:.1f}s phrase, "
                     f"match {'-' if score is None else f'{score:.2f}'}, level {lv:.1f} dB")
                 self.all_texts.append(text)
                 if not keep: self.dropped += 1; continue
